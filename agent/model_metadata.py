@@ -236,8 +236,11 @@ def is_local_endpoint(base_url: str) -> bool:
     return False
 
 
-def detect_local_server_type(base_url: str) -> Optional[str]:
-    """Detect which local server is running at base_url by probing known endpoints.
+def detect_server_type(base_url: str, *, _is_local: Optional[bool] = None) -> Optional[str]:
+    """Detect which server is running at base_url by probing known endpoints.
+
+    Works for both local and remote (cloud) servers — e.g. Ollama Cloud,
+    self-hosted Ollama on a VPS, etc.
 
     Returns one of: "ollama", "lm-studio", "vllm", "llamacpp", or None.
     """
@@ -248,8 +251,12 @@ def detect_local_server_type(base_url: str) -> Optional[str]:
     if server_url.endswith("/v1"):
         server_url = server_url[:-3]
 
+    if _is_local is None:
+        _is_local = is_local_endpoint(base_url)
+    timeout = 2.0 if _is_local else 5.0
+
     try:
-        with httpx.Client(timeout=2.0) as client:
+        with httpx.Client(timeout=timeout) as client:
             # LM Studio exposes /api/v1/models — check first (most specific)
             try:
                 r = client.get(f"{server_url}/api/v1/models")
@@ -599,8 +606,12 @@ def _model_id_matches(candidate_id: str, lookup_model: str) -> bool:
     return False
 
 
-def _query_local_context_length(model: str, base_url: str) -> Optional[int]:
-    """Query a local server for the model's context length."""
+def _query_server_context_length(model: str, base_url: str) -> Optional[int]:
+    """Query a server for the model's context length.
+
+    Works for both local and remote (cloud) servers — e.g. Ollama Cloud,
+    self-hosted Ollama on a VPS, etc.
+    """
     import httpx
 
     # Strip recognised provider prefix (e.g., "local:model-name" → "model-name").
@@ -612,13 +623,17 @@ def _query_local_context_length(model: str, base_url: str) -> Optional[int]:
     if server_url.endswith("/v1"):
         server_url = server_url[:-3]
 
+    _is_local = is_local_endpoint(base_url)
+
     try:
-        server_type = detect_local_server_type(base_url)
+        server_type = detect_server_type(base_url, _is_local=_is_local)
     except Exception:
         server_type = None
 
+    timeout = 3.0 if _is_local else 8.0
+
     try:
-        with httpx.Client(timeout=3.0) as client:
+        with httpx.Client(timeout=timeout) as client:
             # Ollama: /api/show returns model details with context info
             if server_type == "ollama":
                 resp = client.post(f"{server_url}/api/show", json={"name": model})
@@ -821,20 +836,20 @@ def get_model_context_length(
             context_length = matched.get("context_length")
             if isinstance(context_length, int):
                 return context_length
-        if not _is_known_provider_base_url(base_url):
-            # 3. Try querying local server directly
-            if is_local_endpoint(base_url):
-                local_ctx = _query_local_context_length(model, base_url)
-                if local_ctx and local_ctx > 0:
-                    save_context_length(model, base_url, local_ctx)
-                    return local_ctx
-            logger.info(
-                "Could not detect context length for model %r at %s — "
-                "defaulting to %s tokens (probe-down). Set model.context_length "
-                "in config.yaml to override.",
-                model, base_url, f"{DEFAULT_FALLBACK_CONTEXT:,}",
-            )
-            return DEFAULT_FALLBACK_CONTEXT
+        # 3. Try querying the server directly (local or remote — covers
+        #    Ollama Cloud, self-hosted Ollama on a VPS, etc.)
+        #    Guard already checked by outer `not _is_known_provider_base_url`.
+        server_ctx = _query_server_context_length(model, base_url)
+        if server_ctx and server_ctx > 0:
+            save_context_length(model, base_url, server_ctx)
+            return server_ctx
+        logger.info(
+            "Could not detect context length for model %r at %s — "
+            "defaulting to %s tokens (probe-down). Set model.context_length "
+            "in config.yaml to override.",
+            model, base_url, f"{DEFAULT_FALLBACK_CONTEXT:,}",
+        )
+        return DEFAULT_FALLBACK_CONTEXT
 
     # 4. Anthropic /v1/models API (only for regular API keys, not OAuth)
     if provider == "anthropic" or (
@@ -882,14 +897,7 @@ def get_model_context_length(
         if default_model in model_lower:
             return length
 
-    # 9. Query local server as last resort
-    if base_url and is_local_endpoint(base_url):
-        local_ctx = _query_local_context_length(model, base_url)
-        if local_ctx and local_ctx > 0:
-            save_context_length(model, base_url, local_ctx)
-            return local_ctx
-
-    # 10. Default fallback — 128K
+    # 9. Default fallback — 128K
     return DEFAULT_FALLBACK_CONTEXT
 
 
