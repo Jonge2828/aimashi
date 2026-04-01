@@ -405,6 +405,7 @@ class CredentialPool:
             for idx, entry in enumerate(self._entries):
                 if entry.id == target_id:
                     self._entries[idx] = replace(entry, request_count=entry.request_count + 1)
+                    self._persist()
                     return
 
     def select(self) -> Optional[PooledCredential]:
