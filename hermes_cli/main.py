@@ -860,8 +860,12 @@ def cmd_model(args):
     _require_tty("model")
     select_provider_and_model(args=args)
 
-
-def select_provider_and_model(args=None):
+def select_provider_and_model(
+    args=None,
+    *,
+    preferred_provider: str | None = None,
+    skip_provider_prompt: bool = False,
+):
     """Core provider selection + model picking logic.
 
     Shared by ``cmd_model`` (``hermes model``) and the setup wizard
@@ -908,6 +912,7 @@ def select_provider_and_model(args=None):
         active = "custom"
 
     provider_labels = {
+        "llama-cpp": "Local",
         "openrouter": "OpenRouter",
         "nous": "Nous Portal",
         "openai-codex": "OpenAI Codex",
@@ -935,6 +940,7 @@ def select_provider_and_model(args=None):
 
     # Step 1: Provider selection — put active provider first with marker
     providers = [
+        ("local", "Local (managed llama.cpp model)"),
         ("openrouter", "OpenRouter (100+ models, pay-per-use)"),
         ("nous", "Nous Portal (Nous Research subscription)"),
         ("openai-codex", "OpenAI Codex"),
@@ -986,7 +992,10 @@ def select_provider_and_model(args=None):
 
     # Reorder so the active provider is at the top
     known_keys = {k for k, _ in providers}
-    active_key = active if active in known_keys else "custom"
+    if active == "llama-cpp" and "local" in known_keys:
+        active_key = "local"
+    else:
+        active_key = active if active in known_keys else "custom"
     ordered = []
     for key, label in providers:
         if key == active_key:
@@ -995,15 +1004,20 @@ def select_provider_and_model(args=None):
             ordered.append((key, label))
     ordered.append(("cancel", "Cancel"))
 
-    provider_idx = _prompt_provider_choice([label for _, label in ordered])
-    if provider_idx is None or ordered[provider_idx][0] == "cancel":
-        print("No change.")
-        return
-
-    selected_provider = ordered[provider_idx][0]
+    selected_provider = None
+    if skip_provider_prompt and preferred_provider:
+        selected_provider = preferred_provider
+    else:
+        provider_idx = _prompt_provider_choice([label for _, label in ordered])
+        if provider_idx is None or ordered[provider_idx][0] == "cancel":
+            print("No change.")
+            return
+        selected_provider = ordered[provider_idx][0]
 
     # Step 2: Provider-specific setup + model selection
-    if selected_provider == "openrouter":
+    if selected_provider in {"llama-cpp", "local"}:
+        _model_flow_llama_cpp(config, current_model)
+    elif selected_provider == "openrouter":
         _model_flow_openrouter(config, current_model)
     elif selected_provider == "nous":
         _model_flow_nous(config, current_model, args=args)
@@ -1027,8 +1041,20 @@ def select_provider_and_model(args=None):
         _model_flow_api_key_provider(config, selected_provider, current_model)
 
 
-def _prompt_provider_choice(choices):
-    """Show provider selection menu. Returns index or None."""
+def _format_compact_number(value):
+    try:
+        num = int(value)
+    except Exception:
+        return str(value or "")
+    if num >= 1_000_000:
+        return f"{num / 1_000_000:.1f}M"
+    if num >= 1_000:
+        return f"{num / 1_000:.1f}k"
+    return str(num)
+
+
+def _prompt_provider_choice(choices, *, title="Select provider:"):
+    """Show a single-select menu. Returns index or None."""
     try:
         from simple_term_menu import TerminalMenu
         menu_items = [f"  {c}" for c in choices]
@@ -1037,7 +1063,7 @@ def _prompt_provider_choice(choices):
             menu_cursor="-> ", menu_cursor_style=("fg_green", "bold"),
             menu_highlight_style=("fg_green",),
             cycle_cursor=True, clear_screen=False,
-            title="Select provider:",
+            title=title,
         )
         idx = menu.show()
         print()
@@ -1046,7 +1072,7 @@ def _prompt_provider_choice(choices):
         pass
 
     # Fallback: numbered list
-    print("Select provider:")
+    print(title)
     for i, c in enumerate(choices, 1):
         print(f"  {i}. {c}")
     print()
@@ -1064,6 +1090,242 @@ def _prompt_provider_choice(choices):
         except (KeyboardInterrupt, EOFError):
             print()
             return None
+
+def _model_flow_llama_cpp(config, current_model=""):
+    """Managed local llama.cpp flow.
+
+    Installs/uses a managed llama.cpp binary, selects a vetted local model tier,
+    starts the server, runs smoke tests, and persists the resulting provider
+    selection as ``llama-cpp``.
+    """
+    from hermes_cli.auth import deactivate_provider
+    from hermes_cli.config import load_config, save_config
+    from hermes_cli.llama_cpp import (
+        configure_selected_model,
+        curated_entry_for_tier,
+        ensure_runtime_ready,
+        get_status,
+        list_huggingface_gguf_quants,
+        search_huggingface_models,
+        preferred_quant,
+        spec_string,
+        sync_config_model_fields,
+    )
+
+    fresh_config = load_config()
+    current_status = get_status(fresh_config, check_health=False)
+    current_spec = current_status.get("model_spec") or ""
+
+    print("Managed local setup:")
+    if current_spec:
+        print(f"  Current local:   {current_spec}")
+    print()
+
+    options = []
+    option_keys = []
+    if current_spec:
+        options.append(f"Keep current ({current_spec})")
+        option_keys.append(("current", ""))
+
+    for tier in ("tiny", "balanced", "large"):
+        entry = curated_entry_for_tier(tier)
+        label = f"{tier.capitalize()} — {spec_string(entry['model_repo'], entry['quant'])}"
+        if tier == "balanced":
+            label += "  ← default"
+        options.append(label)
+        option_keys.append(("tier", tier))
+
+    options.append("Search Hugging Face GGUF (llama.cpp)")
+    option_keys.append(("search", ""))
+
+    options.append("Custom HuggingFace GGUF (enter repo:quant)")
+    option_keys.append(("custom", ""))
+
+    options.append("Cancel")
+    option_keys.append(("cancel", ""))
+
+    choice = _prompt_provider_choice(options)
+    if choice is None:
+        print("No change.")
+        return
+
+    action, tier = option_keys[choice]
+    if action == "cancel":
+        print("No change.")
+        return
+
+    working = load_config()
+
+    if action == "current":
+        # Keep whatever is in the config — don't override with a curated tier.
+        pass
+    elif action == "search":
+        try:
+            query = input("Search query [blank = trending]: ").strip()
+            pipeline_tag = input("Pipeline tag [image-text-to-text, 'any' to disable]: ").strip() or "image-text-to-text"
+            num_parameters = input("Parameter filter [min:0,max:32B, 'any' to disable]: ").strip() or "min:0,max:32B"
+        except (EOFError, KeyboardInterrupt):
+            print("\nNo change.")
+            return
+
+        if pipeline_tag.lower() in {"any", "none", "*"}:
+            pipeline_tag = ""
+        if num_parameters.lower() in {"any", "none", "*"}:
+            num_parameters = ""
+
+        print()
+        print("Searching Hugging Face...")
+        try:
+            results = search_huggingface_models(
+                query=query,
+                pipeline_tag=pipeline_tag,
+                num_parameters=num_parameters,
+            )
+        except Exception as exc:
+            print(f"Hugging Face search failed: {exc}")
+            return
+        if not results:
+            print("No matching llama.cpp repos found.")
+            return
+
+        search_labels = []
+        for item in results:
+            meta = []
+            if item.get("pipeline_tag"):
+                meta.append(str(item["pipeline_tag"]))
+            if item.get("downloads"):
+                meta.append(f"{_format_compact_number(item['downloads'])} downloads")
+            if item.get("likes"):
+                meta.append(f"{_format_compact_number(item['likes'])} likes")
+            label = str(item["id"])
+            if meta:
+                label += " — " + " • ".join(meta)
+            search_labels.append(label)
+        search_labels.append("Cancel")
+
+        selected_idx = _prompt_provider_choice(search_labels, title="Select Hugging Face model:")
+        if selected_idx is None or selected_idx >= len(results):
+            print("No change.")
+            return
+
+        selected_repo = results[selected_idx]["id"]
+        print()
+        print(f"Fetching GGUF quants for {selected_repo}...")
+        try:
+            quants = list_huggingface_gguf_quants(selected_repo)
+        except Exception as exc:
+            print(f"Could not inspect GGUF files: {exc}")
+            return
+
+        quant = ""
+        if not quants:
+            try:
+                quant = input("Could not infer quants automatically. Enter quant manually: ").strip()
+            except (EOFError, KeyboardInterrupt):
+                print("\nNo change.")
+                return
+            if not quant:
+                print("No change.")
+                return
+        elif len(quants) == 1:
+            quant = quants[0]
+            print(f"Using only available quant: {quant}")
+        else:
+            quant_labels = []
+            preferred = preferred_quant(quants)
+            for value in quants:
+                label = value
+                if value == preferred:
+                    label += "  ← default"
+                quant_labels.append(label)
+            quant_labels.append("Cancel")
+            quant_idx = _prompt_provider_choice(quant_labels, title="Select GGUF quant:")
+            if quant_idx is None or quant_idx >= len(quants):
+                print("No change.")
+                return
+            quant = quants[quant_idx]
+
+        local_engines = working.setdefault("local_engines", {})
+        if not isinstance(local_engines, dict):
+            local_engines = {}
+            working["local_engines"] = local_engines
+        llama_cfg = local_engines.setdefault("llama_cpp", {})
+        if not isinstance(llama_cfg, dict):
+            llama_cfg = {}
+            local_engines["llama_cpp"] = llama_cfg
+        llama_cfg["model"] = spec_string(selected_repo, quant)
+        llama_cfg["context_length"] = 0
+    elif action == "custom":
+        try:
+            raw = input("Enter model spec (repo:quant, e.g. ggml-org/gemma-4-26B-A4B-it-GGUF:Q4_K_M): ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print("\nNo change.")
+            return
+        if not raw:
+            print("No change.")
+            return
+        from hermes_cli.llama_cpp import parse_model_spec
+        parsed = parse_model_spec(raw)
+        if not parsed.get("model_repo"):
+            print("Invalid model spec.")
+            return
+        local_engines = working.setdefault("local_engines", {})
+        if not isinstance(local_engines, dict):
+            local_engines = {}
+            working["local_engines"] = local_engines
+        llama_cfg = local_engines.setdefault("llama_cpp", {})
+        if not isinstance(llama_cfg, dict):
+            llama_cfg = {}
+            local_engines["llama_cpp"] = llama_cfg
+        llama_cfg["model"] = spec_string(parsed["model_repo"], parsed.get("quant", ""))
+        llama_cfg["context_length"] = 0
+    else:
+        working = configure_selected_model(working, tier=tier)
+
+    local_engines = working.setdefault("local_engines", {})
+    if not isinstance(local_engines, dict):
+        local_engines = {}
+        working["local_engines"] = local_engines
+    llama_cfg = local_engines.setdefault("llama_cpp", {})
+    if not isinstance(llama_cfg, dict):
+        llama_cfg = {}
+        local_engines["llama_cpp"] = llama_cfg
+    for legacy_key in ("selected_tier", "model_repo", "quant"):
+        llama_cfg.pop(legacy_key, None)
+
+    print()
+    print("Installing / starting managed llama.cpp. This can take a while on first use.")
+    try:
+        runtime = ensure_runtime_ready(working)
+    except Exception as exc:
+        print(f"llama.cpp setup failed: {exc}")
+        return
+
+    smoke = runtime.get("smoke_tests") if isinstance(runtime.get("smoke_tests"), dict) else {}
+    if smoke.get("parallel_tool_calls"):
+        llama_cfg["parallel_tool_calls"] = True
+    else:
+        llama_cfg["parallel_tool_calls"] = False
+    llama_cfg["streaming_tool_calls"] = False
+
+    working = sync_config_model_fields(working, runtime)
+    save_config(working)
+    deactivate_provider()
+
+    # Sync caller state so setup wizard final save preserves the changes.
+    config["model"] = dict(working.get("model") or {})
+    if working.get("local_engines"):
+        config["local_engines"] = working["local_engines"]
+
+    selected_model = working.get("model", {}).get("default") if isinstance(working.get("model"), dict) else current_model
+    print(f"Default model set to: {selected_model} (via managed llama.cpp)")
+    print(f"  Endpoint: {runtime.get('base_url')}")
+    if runtime.get("installed_version"):
+        print(f"  Binary:   {runtime.get('installed_version')}")
+    if smoke.get("passed"):
+        print("  Smoke tests: passed")
+    else:
+        print("  Smoke tests: not passed")
 
 
 def _model_flow_openrouter(config, current_model=""):
