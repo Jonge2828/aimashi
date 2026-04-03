@@ -233,6 +233,18 @@ class TestJobCRUD:
         job = create_job(prompt="Test", schedule="30m")
         assert job["deliver"] == "local"
 
+    def test_memory_writeback_default_none(self, tmp_cron_dir):
+        job = create_job(prompt="Test", schedule="every 1h")
+        assert job["memory_writeback"] is None
+
+    def test_memory_writeback_explicit_false(self, tmp_cron_dir):
+        job = create_job(prompt="Test", schedule="every 1h", memory_writeback=False)
+        assert job["memory_writeback"] is False
+
+    def test_memory_writeback_explicit_true(self, tmp_cron_dir):
+        job = create_job(prompt="Test", schedule="every 1h", memory_writeback=True)
+        assert job["memory_writeback"] is True
+
 
 class TestUpdateJob:
     def test_update_name(self, tmp_cron_dir):

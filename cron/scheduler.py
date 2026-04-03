@@ -37,6 +37,7 @@ logger = logging.getLogger(__name__)
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from cron.jobs import get_due_jobs, mark_job_run, save_job_output, advance_next_run
+from tools.memory_tool import MemoryStore
 
 # Sentinel: when a cron agent has nothing new to report, it can start its
 # response with this marker to suppress delivery.  Output is still saved
@@ -126,6 +127,60 @@ def _resolve_delivery_target(job: dict) -> Optional[dict]:
         "chat_id": chat_id,
         "thread_id": None,
     }
+
+
+def _write_memory_summary(job: dict, success: bool, final_response: str):
+    """Write a lightweight cron execution record to agent memory.
+
+    Allows the conversational agent to recall what cron jobs did.
+    Respects the memory_writeback job-level and global opt-out flags.
+    """
+    # Check job-level opt-out
+    if job.get("memory_writeback") is False:
+        return
+
+    # Check global opt-out via config.yaml: cron.memory_writeback: false
+    try:
+        cfg = load_config()
+        cron_cfg = (cfg or {}).get("cron", {})
+        if cron_cfg.get("memory_writeback") is False:
+            return
+    except Exception:
+        pass  # If config can't be loaded, default to writing
+
+    # Only write for successful jobs (failed jobs are logged separately)
+    if not success:
+        return
+
+    try:
+        store = MemoryStore()
+        store.load_from_disk()
+
+        job_name = job.get("name", job.get("id", "unknown"))
+        timestamp = _hermes_now().strftime("%Y-%m-%d %H:%M")
+
+        # Build a brief summary - truncate response to keep it minimal
+        summary_text = final_response.strip()
+        if len(summary_text) > 150:
+            summary_text = summary_text[:147] + "..."
+
+        entry = f"[Cron] {job_name} ran at {timestamp}"
+        if summary_text:
+            entry += f" — {summary_text}"
+
+        result = store.add("memory", entry)
+        if result.get("success"):
+            logger.info("Job '%s': wrote execution summary to memory", job_name)
+        else:
+            # Memory might be full; log but don't fail
+            logger.debug(
+                "Job '%s': could not write to memory: %s",
+                job_name,
+                result.get("error", "unknown"),
+            )
+    except Exception as e:
+        # Never let memory writes crash the job flow
+        logger.debug("Job '%s': memory writeback failed: %s", job.get("name", "?"), e)
 
 
 def _deliver_result(job: dict, content: str) -> None:
@@ -567,6 +622,9 @@ def tick(verbose: bool = True) -> int:
                 output_file = save_job_output(job["id"], output)
                 if verbose:
                     logger.info("Output saved to: %s", output_file)
+
+                # Write execution summary to agent memory (opt-out via job or config)
+                _write_memory_summary(job, success, final_response)
 
                 # Deliver the final response to the origin/target chat.
                 # If the agent responded with [SILENT], skip delivery (but
