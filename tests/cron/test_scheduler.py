@@ -635,20 +635,26 @@ class TestSilentDelivery:
             "origin": {"platform": "telegram", "chat_id": "123"},
         }
 
-    def test_normal_response_delivers(self):
-        with patch("cron.scheduler.get_due_jobs", return_value=[self._make_job()]), \
+    def test_normal_response_delivers(self, tmp_path):
+        with patch("cron.scheduler._LOCK_DIR", tmp_path), \
+             patch("cron.scheduler._LOCK_FILE", tmp_path / ".tick.lock"), \
+             patch("cron.scheduler.get_due_jobs", return_value=[self._make_job()]), \
              patch("cron.scheduler.run_job", return_value=(True, "# output", "Results here", None)), \
              patch("cron.scheduler.save_job_output", return_value="/tmp/out.md"), \
+             patch("cron.scheduler._write_memory_summary"), \
              patch("cron.scheduler._deliver_result") as deliver_mock, \
              patch("cron.scheduler.mark_job_run"):
             from cron.scheduler import tick
             tick(verbose=False)
         deliver_mock.assert_called_once()
 
-    def test_silent_response_suppresses_delivery(self, caplog):
-        with patch("cron.scheduler.get_due_jobs", return_value=[self._make_job()]), \
+    def test_silent_response_suppresses_delivery(self, tmp_path, caplog):
+        with patch("cron.scheduler._LOCK_DIR", tmp_path), \
+             patch("cron.scheduler._LOCK_FILE", tmp_path / ".tick.lock"), \
+             patch("cron.scheduler.get_due_jobs", return_value=[self._make_job()]), \
              patch("cron.scheduler.run_job", return_value=(True, "# output", "[SILENT]", None)), \
              patch("cron.scheduler.save_job_output", return_value="/tmp/out.md"), \
+             patch("cron.scheduler._write_memory_summary"), \
              patch("cron.scheduler._deliver_result") as deliver_mock, \
              patch("cron.scheduler.mark_job_run"):
             from cron.scheduler import tick
@@ -657,41 +663,53 @@ class TestSilentDelivery:
         deliver_mock.assert_not_called()
         assert any(SILENT_MARKER in r.message for r in caplog.records)
 
-    def test_silent_with_note_suppresses_delivery(self):
-        with patch("cron.scheduler.get_due_jobs", return_value=[self._make_job()]), \
+    def test_silent_with_note_suppresses_delivery(self, tmp_path):
+        with patch("cron.scheduler._LOCK_DIR", tmp_path), \
+             patch("cron.scheduler._LOCK_FILE", tmp_path / ".tick.lock"), \
+             patch("cron.scheduler.get_due_jobs", return_value=[self._make_job()]), \
              patch("cron.scheduler.run_job", return_value=(True, "# output", "[SILENT] No changes detected", None)), \
              patch("cron.scheduler.save_job_output", return_value="/tmp/out.md"), \
+             patch("cron.scheduler._write_memory_summary"), \
              patch("cron.scheduler._deliver_result") as deliver_mock, \
              patch("cron.scheduler.mark_job_run"):
             from cron.scheduler import tick
             tick(verbose=False)
         deliver_mock.assert_not_called()
 
-    def test_silent_is_case_insensitive(self):
-        with patch("cron.scheduler.get_due_jobs", return_value=[self._make_job()]), \
+    def test_silent_is_case_insensitive(self, tmp_path):
+        with patch("cron.scheduler._LOCK_DIR", tmp_path), \
+             patch("cron.scheduler._LOCK_FILE", tmp_path / ".tick.lock"), \
+             patch("cron.scheduler.get_due_jobs", return_value=[self._make_job()]), \
              patch("cron.scheduler.run_job", return_value=(True, "# output", "[silent] nothing new", None)), \
              patch("cron.scheduler.save_job_output", return_value="/tmp/out.md"), \
+             patch("cron.scheduler._write_memory_summary"), \
              patch("cron.scheduler._deliver_result") as deliver_mock, \
              patch("cron.scheduler.mark_job_run"):
             from cron.scheduler import tick
             tick(verbose=False)
         deliver_mock.assert_not_called()
 
-    def test_failed_job_always_delivers(self):
+    def test_failed_job_always_delivers(self, tmp_path):
         """Failed jobs deliver regardless of [SILENT] in output."""
-        with patch("cron.scheduler.get_due_jobs", return_value=[self._make_job()]), \
+        with patch("cron.scheduler._LOCK_DIR", tmp_path), \
+             patch("cron.scheduler._LOCK_FILE", tmp_path / ".tick.lock"), \
+             patch("cron.scheduler.get_due_jobs", return_value=[self._make_job()]), \
              patch("cron.scheduler.run_job", return_value=(False, "# output", "", "some error")), \
              patch("cron.scheduler.save_job_output", return_value="/tmp/out.md"), \
+             patch("cron.scheduler._write_memory_summary"), \
              patch("cron.scheduler._deliver_result") as deliver_mock, \
              patch("cron.scheduler.mark_job_run"):
             from cron.scheduler import tick
             tick(verbose=False)
         deliver_mock.assert_called_once()
 
-    def test_output_saved_even_when_delivery_suppressed(self):
-        with patch("cron.scheduler.get_due_jobs", return_value=[self._make_job()]), \
+    def test_output_saved_even_when_delivery_suppressed(self, tmp_path):
+        with patch("cron.scheduler._LOCK_DIR", tmp_path), \
+             patch("cron.scheduler._LOCK_FILE", tmp_path / ".tick.lock"), \
+             patch("cron.scheduler.get_due_jobs", return_value=[self._make_job()]), \
              patch("cron.scheduler.run_job", return_value=(True, "# full output", "[SILENT]", None)), \
              patch("cron.scheduler.save_job_output") as save_mock, \
+             patch("cron.scheduler._write_memory_summary"), \
              patch("cron.scheduler._deliver_result") as deliver_mock, \
              patch("cron.scheduler.mark_job_run"):
             save_mock.return_value = "/tmp/out.md"
@@ -780,10 +798,13 @@ class TestTickAdvanceBeforeRun:
             "schedule": {"kind": "cron", "expr": "15 6 * * *"},
         }
 
-        with patch("cron.scheduler.get_due_jobs", return_value=[fake_job]), \
+        with patch("cron.scheduler._LOCK_DIR", tmp_path), \
+             patch("cron.scheduler._LOCK_FILE", tmp_path / ".tick.lock"), \
+             patch("cron.scheduler.get_due_jobs", return_value=[fake_job]), \
              patch("cron.scheduler.advance_next_run", side_effect=fake_advance) as adv_mock, \
              patch("cron.scheduler.run_job", side_effect=fake_run_job), \
              patch("cron.scheduler.save_job_output", return_value=tmp_path / "out.md"), \
+             patch("cron.scheduler._write_memory_summary"), \
              patch("cron.scheduler.mark_job_run"), \
              patch("cron.scheduler._deliver_result"):
             from cron.scheduler import tick
@@ -793,3 +814,142 @@ class TestTickAdvanceBeforeRun:
         adv_mock.assert_called_once_with("test-advance")
         # advance must happen before run
         assert call_order == [("advance", "test-advance"), ("run", "test-advance")]
+
+
+class TestMemoryWriteback:
+    """Verify cron execution summaries are written to agent memory."""
+
+    def _make_job(self, **overrides):
+        base = {"id": "job123", "name": "daily-briefing", "prompt": "hello"}
+        base.update(overrides)
+        return base
+
+    def test_successful_job_writes_memory(self):
+        """Successful job should write a summary entry to memory."""
+        mock_store = MagicMock()
+        mock_store.add.return_value = {"success": True}
+
+        with patch("cron.scheduler.load_config", return_value={}), \
+             patch("cron.scheduler.MemoryStore", return_value=mock_store):
+            from cron.scheduler import _write_memory_summary
+            _write_memory_summary(self._make_job(), True, "All systems nominal")
+
+        mock_store.load_from_disk.assert_called_once()
+        mock_store.add.assert_called_once()
+        args = mock_store.add.call_args
+        assert args[0][0] == "memory"
+        assert "[Cron] daily-briefing ran at" in args[0][1]
+        assert "All systems nominal" in args[0][1]
+
+    def test_failed_job_skips_memory(self):
+        """Failed jobs should not write to memory."""
+        mock_store = MagicMock()
+
+        with patch("cron.scheduler.load_config", return_value={}), \
+             patch("cron.scheduler.MemoryStore", return_value=mock_store):
+            from cron.scheduler import _write_memory_summary
+            _write_memory_summary(self._make_job(), False, "error output")
+
+        mock_store.add.assert_not_called()
+
+    def test_job_level_opt_out(self):
+        """Job with memory_writeback=False should skip memory write."""
+        mock_store = MagicMock()
+
+        with patch("cron.scheduler.load_config", return_value={}), \
+             patch("cron.scheduler.MemoryStore", return_value=mock_store):
+            from cron.scheduler import _write_memory_summary
+            _write_memory_summary(
+                self._make_job(memory_writeback=False), True, "response"
+            )
+
+        mock_store.add.assert_not_called()
+
+    def test_global_config_opt_out(self):
+        """Global cron.memory_writeback=False should skip memory write."""
+        mock_store = MagicMock()
+        cfg = {"cron": {"memory_writeback": False}}
+
+        with patch("cron.scheduler.load_config", return_value=cfg), \
+             patch("cron.scheduler.MemoryStore", return_value=mock_store):
+            from cron.scheduler import _write_memory_summary
+            _write_memory_summary(self._make_job(), True, "response")
+
+        mock_store.add.assert_not_called()
+
+    def test_memory_full_does_not_crash(self):
+        """If memory is full, the write should fail silently."""
+        mock_store = MagicMock()
+        mock_store.add.return_value = {"success": False, "error": "limit exceeded"}
+
+        with patch("cron.scheduler.load_config", return_value={}), \
+             patch("cron.scheduler.MemoryStore", return_value=mock_store):
+            from cron.scheduler import _write_memory_summary
+            # Should not raise
+            _write_memory_summary(self._make_job(), True, "response")
+
+        mock_store.add.assert_called_once()
+
+    def test_summary_truncates_long_response(self):
+        """Long responses should be truncated in the memory entry."""
+        mock_store = MagicMock()
+        mock_store.add.return_value = {"success": True}
+        long_text = "x" * 300
+
+        with patch("cron.scheduler.load_config", return_value={}), \
+             patch("cron.scheduler.MemoryStore", return_value=mock_store):
+            from cron.scheduler import _write_memory_summary
+            _write_memory_summary(self._make_job(), True, long_text)
+
+        entry = mock_store.add.call_args[0][1]
+        # The summary portion should be 147 chars + "..."
+        assert entry.endswith("...")
+        assert "x" * 147 in entry
+        assert "x" * 148 not in entry
+
+    def test_tick_calls_memory_writeback(self, tmp_path):
+        """tick() should call _write_memory_summary after save_job_output."""
+        fake_job = {
+            "id": "mem-test",
+            "name": "mem-job",
+            "prompt": "go",
+            "enabled": True,
+            "schedule": {"kind": "cron", "expr": "0 9 * * *"},
+        }
+
+        with patch("cron.scheduler._LOCK_DIR", tmp_path), \
+             patch("cron.scheduler._LOCK_FILE", tmp_path / ".tick.lock"), \
+             patch("cron.scheduler.get_due_jobs", return_value=[fake_job]), \
+             patch("cron.scheduler.advance_next_run"), \
+             patch("cron.scheduler.run_job", return_value=(True, "out", "resp", None)), \
+             patch("cron.scheduler.save_job_output", return_value=tmp_path / "o.md"), \
+             patch("cron.scheduler._write_memory_summary") as mem_mock, \
+             patch("cron.scheduler.mark_job_run"), \
+             patch("cron.scheduler._deliver_result"):
+            from cron.scheduler import tick
+            tick(verbose=False)
+
+        mem_mock.assert_called_once_with(fake_job, True, "resp")
+
+    def test_empty_response_writes_without_summary(self):
+        """Jobs with empty response should still write a timestamp record."""
+        mock_store = MagicMock()
+        mock_store.add.return_value = {"success": True}
+
+        with patch("cron.scheduler.load_config", return_value={}), \
+             patch("cron.scheduler.MemoryStore", return_value=mock_store):
+            from cron.scheduler import _write_memory_summary
+            _write_memory_summary(self._make_job(), True, "")
+
+        entry = mock_store.add.call_args[0][1]
+        assert "[Cron] daily-briefing ran at" in entry
+        # No " — " separator when response is empty
+        assert "—" not in entry
+
+    def test_memory_store_exception_does_not_crash(self):
+        """If MemoryStore raises, the write should fail silently."""
+        with patch("cron.scheduler.load_config", return_value={}), \
+             patch("cron.scheduler.MemoryStore", side_effect=RuntimeError("boom")):
+            from cron.scheduler import _write_memory_summary
+            # Should not raise
+            _write_memory_summary(self._make_job(), True, "response")
