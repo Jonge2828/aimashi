@@ -1,11 +1,19 @@
 """Base class for all Hermes execution environment backends."""
 
+from __future__ import annotations
+
 from abc import ABC, abstractmethod
 import os
 import subprocess
 from pathlib import Path
+from typing import Any
 
 from hermes_constants import get_hermes_home
+from tools.environments.background_contracts import (
+    BackgroundProcessAdapter,
+    BackendBackgroundCheckpoint,
+)
+from tools.environments.shell_background import ShellEnvironmentBackgroundAdapter
 
 
 def get_sandbox_dir() -> Path:
@@ -50,6 +58,38 @@ class BaseEnvironment(ABC):
     def stop(self):
         """Alias for cleanup (compat with older callers)."""
         self.cleanup()
+
+    def create_background_process_adapter(
+        self,
+        *,
+        command: str,
+        session_id: str,
+        cwd: str | None,
+    ) -> BackgroundProcessAdapter:
+        """Build the detached-process adapter for this environment backend."""
+
+        return ShellEnvironmentBackgroundAdapter(
+            env=self,
+            command=command,
+            session_id=session_id,
+        )
+
+    @classmethod
+    def parse_background_checkpoint(cls, payload: Any) -> BackendBackgroundCheckpoint:
+        """Parse backend-owned checkpoint JSON into a structured model."""
+        raise ValueError(
+            f"Background-process checkpoint parsing is not supported for backend {cls.__name__}"
+        )
+
+    @classmethod
+    def recover_background_session(
+        cls,
+        checkpoint: BackendBackgroundCheckpoint,
+    ) -> tuple[BaseEnvironment, BackgroundProcessAdapter]:
+        """Recover a background-process environment/adapter pair from checkpoint metadata."""
+        raise ValueError(
+            f"Background-process recovery is not supported for backend {cls.__name__}"
+        )
 
     def __del__(self):
         try:
