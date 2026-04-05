@@ -7,11 +7,12 @@ collapsing multi-step tool chains into a single inference turn.
 
 Architecture (two transports):
 
-  **Local backend (UDS):**
-  1. Parent generates a `hermes_tools.py` stub module with UDS RPC functions
-  2. Parent opens a Unix domain socket and starts an RPC listener thread
+  **Local backend (UDS / TCP):**
+  1. Parent generates a `hermes_tools.py` stub module with RPC functions
+  2. Parent opens a Unix domain socket (Linux/macOS) or TCP localhost socket
+     (Windows) and starts an RPC listener thread
   3. Parent spawns a child process that runs the LLM's script
-  4. Tool calls travel over the UDS back to the parent for dispatch
+  4. Tool calls travel over UDS/TCP back to the parent for dispatch
 
   **Remote backends (file-based RPC):**
   1. Parent generates `hermes_tools.py` with file-based RPC stubs
@@ -24,7 +25,7 @@ Architecture (two transports):
 In both cases, only the script's stdout is returned to the LLM; intermediate
 tool results never enter the context window.
 
-Platform: Linux / macOS only (Unix domain sockets for local). Disabled on Windows.
+Platform: Linux / macOS (Unix domain sockets), Windows (TCP localhost).
 Remote execution additionally requires Python 3 in the terminal backend.
 """
 
@@ -45,10 +46,22 @@ import uuid
 _IS_WINDOWS = platform.system() == "Windows"
 from typing import Any, Dict, List, Optional
 
-# Availability gate: UDS requires a POSIX OS
+# Transport constants
+_TRANSPORT_UDS = "uds"     # Unix domain sockets (Linux / macOS)
+_TRANSPORT_TCP = "tcp"     # TCP localhost fallback (Windows)
+
+def _detect_transport() -> str:
+    """Return the local RPC transport appropriate for this platform."""
+    if _IS_WINDOWS:
+        return _TRANSPORT_TCP
+    return _TRANSPORT_UDS
+
+_RPC_TRANSPORT = _detect_transport()
+
 logger = logging.getLogger(__name__)
 
-SANDBOX_AVAILABLE = sys.platform != "win32"
+# Sandbox is available on all platforms (UDS on POSIX, TCP on Windows)
+SANDBOX_AVAILABLE = True
 
 # The 7 tools allowed inside the sandbox. The intersection of this list
 # and the session's enabled tools determines which stubs are generated.
@@ -70,7 +83,7 @@ MAX_STDERR_BYTES = 10_000    # 10 KB
 
 
 def check_sandbox_requirements() -> bool:
-    """Code execution sandbox requires a POSIX OS for Unix domain sockets."""
+    """Code execution sandbox is available on all platforms (UDS on POSIX, TCP on Windows)."""
     return SANDBOX_AVAILABLE
 
 
@@ -213,8 +226,14 @@ _sock = None
 def _connect():
     global _sock
     if _sock is None:
-        _sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        _sock.connect(os.environ["HERMES_RPC_SOCKET"])
+        addr = os.environ["HERMES_RPC_SOCKET"]
+        if addr.startswith("tcp:"):
+            _, host, port = addr.split(":", 2)
+            _sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            _sock.connect((host, int(port)))
+        else:
+            _sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            _sock.connect(addr)
         _sock.settimeout(300)
     return _sock
 
@@ -885,11 +904,6 @@ def execute_code(
     Returns:
         JSON string with execution results.
     """
-    if not SANDBOX_AVAILABLE:
-        return json.dumps({
-            "error": "execute_code is not available on Windows. Use normal tool calls instead."
-        })
-
     if not code or not code.strip():
         return json.dumps({"error": "No code provided."})
 
@@ -921,6 +935,7 @@ def execute_code(
     # Use /tmp on macOS to avoid the long /var/folders/... path that pushes
     # Unix domain socket paths past the 104-byte macOS AF_UNIX limit.
     # On Linux, tempfile.gettempdir() already returns /tmp.
+    # On Windows, we use TCP localhost instead of UDS.
     _sock_tmpdir = "/tmp" if sys.platform == "darwin" else tempfile.gettempdir()
     sock_path = os.path.join(_sock_tmpdir, f"hermes_rpc_{uuid.uuid4().hex}.sock")
 
@@ -941,9 +956,16 @@ def execute_code(
         with open(os.path.join(tmpdir, "script.py"), "w") as f:
             f.write(code)
 
-        # --- Start UDS server ---
-        server_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        server_sock.bind(sock_path)
+        # --- Start RPC server (UDS on POSIX, TCP localhost on Windows) ---
+        if _RPC_TRANSPORT == _TRANSPORT_TCP:
+            server_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            server_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            server_sock.bind(("127.0.0.1", 0))
+            _tcp_port = server_sock.getsockname()[1]
+            sock_path = f"tcp:127.0.0.1:{_tcp_port}"
+        else:
+            server_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            server_sock.bind(sock_path)
         server_sock.listen(1)
 
         rpc_thread = threading.Thread(
@@ -1183,10 +1205,11 @@ def execute_code(
                 logger.debug("Server socket close error: %s", e)
         import shutil
         shutil.rmtree(tmpdir, ignore_errors=True)
-        try:
-            os.unlink(sock_path)
-        except OSError:
-            pass  # already cleaned up or never created
+        if not sock_path.startswith("tcp:"):
+            try:
+                os.unlink(sock_path)
+            except OSError:
+                pass  # already cleaned up or never created
 
 
 def _kill_process_group(proc, escalate: bool = False):
