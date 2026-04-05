@@ -497,7 +497,13 @@ def handle_function_call(
 
         try:
             from hermes_cli.plugins import invoke_hook
-            invoke_hook("pre_tool_call", tool_name=function_name, args=function_args, task_id=task_id or "")
+            _hook_results = invoke_hook("pre_tool_call", tool_name=function_name, args=function_args, task_id=task_id or "")
+            for _hr in _hook_results:
+                if isinstance(_hr, dict) and _hr.get("block"):
+                    _reason = _hr.get("reason", "Blocked by plugin policy")
+                    logger.warning("pre_tool_call hook blocked %s: %s", function_name, _reason)
+                    return json.dumps({"error": _reason, "blocked_by_plugin": True})
+
         except Exception:
             pass
 
