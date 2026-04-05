@@ -7033,6 +7033,8 @@ class AIAgent:
                 break
             
             api_call_count += 1
+            if self._credential_pool:
+                self._credential_pool.mark_used()
             if not self.iteration_budget.consume():
                 if not self.quiet_mode:
                     self._safe_print(f"\n⚠️  Iteration budget exhausted ({self.iteration_budget.used}/{self.iteration_budget.max_total} iterations used)")
