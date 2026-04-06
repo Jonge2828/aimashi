@@ -281,6 +281,109 @@ def _make_request_fingerprint(body: Dict[str, Any], keys: List[str]) -> str:
     return sha256(repr(subset).encode("utf-8")).hexdigest()
 
 
+def _normalize_fallback_entries(config: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Return configured fallback entries in runtime order."""
+    fallbacks = config.get("fallback_providers")
+    if isinstance(fallbacks, list):
+        return [item for item in fallbacks if isinstance(item, dict)]
+
+    legacy = config.get("fallback_model")
+    if isinstance(legacy, dict):
+        return [legacy]
+
+    return []
+
+
+def _qualify_served_model(provider: str, model: str) -> str:
+    provider = (provider or "").strip()
+    model = (model or "").strip()
+    if not provider or not model:
+        return ""
+    return f"{provider}/{model}"
+
+
+def _iter_explicit_auxiliary_models(config: Dict[str, Any], primary_provider: str) -> List[tuple[str, str]]:
+    """Return explicitly pinned auxiliary/compression models.
+
+    Excludes any task configured with provider="auto" and any entry without an
+    explicit non-empty model. This keeps /v1/models bounded and avoids exposing
+    auto-discovery chains as if they were stable served routes.
+    """
+    results: List[tuple[str, str]] = []
+    aux = config.get("auxiliary")
+    if isinstance(aux, dict):
+        for task_cfg in aux.values():
+            if not isinstance(task_cfg, dict):
+                continue
+            provider = str(task_cfg.get("provider") or "").strip()
+            model = str(task_cfg.get("model") or "").strip()
+            if not provider or provider == "auto" or not model:
+                continue
+            effective_provider = primary_provider if provider == "main" else provider
+            if effective_provider:
+                results.append((effective_provider, model))
+
+    comp = config.get("compression")
+    if isinstance(comp, dict):
+        provider = str(comp.get("summary_provider") or "").strip()
+        model = str(comp.get("summary_model") or "").strip()
+        if provider and provider != "auto" and model:
+            effective_provider = primary_provider if provider == "main" else provider
+            if effective_provider:
+                results.append((effective_provider, model))
+
+    return results
+
+
+def _get_served_model_ids() -> List[str]:
+    """Return the bounded set of models Hermes may intentionally serve.
+
+    Includes only the current primary configured model, any explicitly
+    configured fallback chain entries, and explicitly pinned auxiliary task
+    models. This intentionally excludes upstream provider catalogs and any
+    auto-resolved auxiliary chains.
+    """
+    try:
+        from gateway.run import (
+            _load_gateway_config,
+            _resolve_gateway_model,
+            _resolve_runtime_agent_kwargs,
+        )
+    except Exception:
+        return []
+
+    model_ids: List[str] = []
+    seen: set[str] = set()
+
+    def _add(provider: str, model: str) -> None:
+        qualified = _qualify_served_model(provider, model)
+        if qualified and qualified not in seen:
+            seen.add(qualified)
+            model_ids.append(qualified)
+
+    try:
+        runtime_kwargs = _resolve_runtime_agent_kwargs() or {}
+    except Exception:
+        runtime_kwargs = {}
+    primary_provider = str(runtime_kwargs.get("provider") or "")
+    try:
+        primary_model = _resolve_gateway_model() or ""
+    except Exception:
+        primary_model = ""
+    _add(primary_provider, primary_model)
+
+    try:
+        config = _load_gateway_config() or {}
+    except Exception:
+        config = {}
+    for entry in _normalize_fallback_entries(config):
+        _add(str(entry.get("provider") or ""), str(entry.get("model") or ""))
+    for provider, model in _iter_explicit_auxiliary_models(config, primary_provider):
+        _add(provider, model)
+
+    return model_ids
+
+
 class APIServerAdapter(BasePlatformAdapter):
     """
     OpenAI-compatible HTTP API server adapter.
@@ -661,23 +764,39 @@ class APIServerAdapter(BasePlatformAdapter):
         return web.json_response({"status": "ok", "platform": "hermes-agent"})
 
     async def _handle_models(self, request: "web.Request") -> "web.Response":
-        """GET /v1/models — return active requestable models plus hermes-agent alias."""
-        auth_err = self._check_auth(request)
+        """GET /v1/models — return only explicitly served Hermes models."""
+        auth_err=self._check_auth(request)
         if auth_err:
             return auth_err
 
-        model_cards = [self._model_card("hermes-agent", owned_by="hermes")]
-
-        for record in self._get_served_model_records():
-            model_id = str(record.get("public_model_id") or "").strip()
-            if not model_id or model_id == "hermes-agent":
-                continue
-            provider = str(record.get("provider") or "hermes").strip() or "hermes"
-            model_cards.append(self._model_card(model_id, owned_by=provider))
+        created = int(time.time())
+        data = [
+            {
+                "id": "hermes-agent",
+                "object": "model",
+                "created": created,
+                "owned_by": "hermes",
+                "permission": [],
+                "root": "hermes-agent",
+                "parent": None,
+            }
+        ]
+        for model_id in _get_served_model_ids():
+            data.append(
+                {
+                    "id": model_id,
+                    "object": "model",
+                    "created": created,
+                    "owned_by": "hermes",
+                    "permission": [],
+                    "root": model_id,
+                    "parent": "hermes-agent",
+                }
+            )
 
         return web.json_response({
             "object": "list",
-            "data": model_cards,
+            "data": data,
         })
 
     async def _handle_chat_completions(self, request: "web.Request") -> "web.Response":
@@ -1859,8 +1978,8 @@ class APIServerAdapter(BasePlatformAdapter):
     async def get_chat_info(self, chat_id: str) -> Dict[str, Any]:
         """Return basic info about the API server."""
         return {
-            "name": "API Server",
-            "type": "api",
-            "host": self._host,
-            "port": self._port,
+            "id": chat_id,
+            "name": self.name,
+            "platform": "api_server",
+            "type": "http",
         }
