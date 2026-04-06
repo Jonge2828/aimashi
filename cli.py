@@ -8250,7 +8250,8 @@ class HermesCLI:
             if pasted_text:
                 line_count = pasted_text.count('\n')
                 buf = event.current_buffer
-                if line_count >= 5 and not buf.text.strip().startswith('/'):
+                threshold = cli_ref._paste_collapse_threshold
+                if threshold > 0 and line_count >= threshold and not buf.text.strip().startswith('/'):
                     _paste_counter[0] += 1
                     paste_dir = _hermes_home / "pastes"
                     paste_dir.mkdir(parents=True, exist_ok=True)
@@ -8410,8 +8411,9 @@ class HermesCLI:
             line_count = text.count('\n')
             newlines_added = line_count - _prev_newline_count[0]
             _prev_newline_count[0] = line_count
-            is_paste = chars_added > 1 or newlines_added >= 4
-            if line_count >= 5 and is_paste and not text.startswith('/'):
+            fb_threshold = cli_ref._paste_collapse_threshold_fallback
+            is_paste = chars_added > 1 or newlines_added >= max(3, fb_threshold - 1)
+            if fb_threshold > 0 and line_count >= fb_threshold and is_paste and not text.startswith('/'):
                 _paste_counter[0] += 1
                 # Save to temp file
                 paste_dir = _hermes_home / "pastes"
