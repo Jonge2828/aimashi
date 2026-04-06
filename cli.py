@@ -7721,13 +7721,32 @@ class HermesCLI:
             """Ctrl+P: context-aware inspect.
 
             - Input has a [Pasted text #N → path] reference → peek paste file
-              (first 20 lines inline; Ctrl+G to open in editor).
+              (first 20 lines in pager — cleared on exit, no scrollback residue).
             - Input has other text → preview current input (first 20 lines).
             - Input is empty + session has history → full history pager
               (newest message first, piped through less).
             """
             import re as _re
+            import shutil as _shutil
+            import subprocess as _subprocess
             from prompt_toolkit.application import run_in_terminal
+
+            def _pipe_to_less(content: str) -> None:
+                """Display content via less so it uses the alternate screen
+                and disappears cleanly when the user presses q."""
+                _pager = _shutil.which("less")
+                if _pager:
+                    try:
+                        _p = _subprocess.Popen(
+                            [_pager, "-R", "--no-init", "--quit-if-one-screen"],
+                            stdin=_subprocess.PIPE,
+                        )
+                        _p.communicate(content.encode("utf-8", errors="replace"))
+                        return
+                    except Exception:
+                        pass
+                # Fallback: print inline (old behaviour)
+                print(content)
 
             buf = event.app.current_buffer
             text = buf.text
@@ -7746,14 +7765,13 @@ class HermesCLI:
                         return
                     plines = p.read_text(encoding="utf-8").splitlines()
                     total = len(plines)
-                    _cprint(f"\n  {_DIM}📄 {p.name} — {total} lines{_RST}")
-                    _cprint(f"  {_DIM}{'─' * 60}{_RST}")
-                    for ln in plines[:_PEEK]:
-                        _cprint(f"  {ln}")
+                    lines = [
+                        f"  {p.name} — {total} lines  (q to close, Ctrl+G to edit)",
+                        "  " + "─" * 60,
+                    ] + [f"  {ln}" for ln in plines[:_PEEK]]
                     if total > _PEEK:
-                        _cprint(f"  {_DIM}  ... ({total - _PEEK} more lines) — Ctrl+G to edit in full{_RST}")
-                    else:
-                        _cprint(f"  {_DIM}{'─' * 60} Ctrl+G to edit{_RST}")
+                        lines.append(f"  ... ({total - _PEEK} more lines)")
+                    _pipe_to_less("\n".join(lines))
 
                 run_in_terminal(_peek_paste)
 
@@ -7763,12 +7781,13 @@ class HermesCLI:
                     _PEEK = 20
                     ilines = text.splitlines()
                     total = len(ilines)
-                    _cprint(f"\n  {_DIM}📝 Current input — {total} line{'s' if total != 1 else ''}{_RST}")
-                    _cprint(f"  {_DIM}{'─' * 60}{_RST}")
-                    for ln in ilines[:_PEEK]:
-                        _cprint(f"  {ln}")
+                    lines = [
+                        f"  Current input — {total} line{'s' if total != 1 else ''}  (q to close)",
+                        "  " + "─" * 60,
+                    ] + [f"  {ln}" for ln in ilines[:_PEEK]]
                     if total > _PEEK:
-                        _cprint(f"  {_DIM}  ... ({total - _PEEK} more lines){_RST}")
+                        lines.append(f"  ... ({total - _PEEK} more lines)")
+                    _pipe_to_less("\n".join(lines))
 
                 run_in_terminal(_peek_input)
 
