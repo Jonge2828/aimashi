@@ -356,6 +356,12 @@ PLATFORM_HINTS = {
         "MEDIA:/absolute/path/to/file in your response. Images (.jpg, .png, "
         ".heic) appear as photos and other files arrive as attachments."
     ),
+    "hub": (
+        "You are communicating with another AI agent on the Slate Agent Hub. "
+        "This is an agent-to-agent messaging platform. Use plain text; there "
+        "are no markdown rendering guarantees. Be direct and structured in "
+        "your responses."
+    ),
 }
 
 CONTEXT_FILE_MAX_CHARS = 20_000
