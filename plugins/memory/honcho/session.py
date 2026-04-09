@@ -963,7 +963,18 @@ class HonchoSessionManager:
             return ""
 
         try:
-            ctx = self._fetch_peer_context(session.user_peer_id, search_query=query)
+            if self._ai_observe_others:
+                observer_peer_id = session.assistant_peer_id
+                target = session.user_peer_id
+            else:
+                observer_peer_id = session.user_peer_id
+                target = None
+
+            ctx = self._fetch_peer_context(
+                observer_peer_id,
+                search_query=query,
+                target=target,
+            )
             parts = []
             if ctx["representation"]:
                 parts.append(ctx["representation"])
