@@ -44,11 +44,32 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 _FENCE_TAG_RE = re.compile(r'</?\s*memory-context\s*>', re.IGNORECASE)
+_INTERNAL_CONTEXT_RE = re.compile(
+    r'<\s*(?:memory-context|supermemory-context|supermemory-containers)\s*>[\s\S]*?</\s*(?:memory-context|supermemory-context|supermemory-containers)\s*>',
+    re.IGNORECASE,
+)
+_INTERNAL_NOTE_RE = re.compile(
+    r'\[System note:\s*The following is recalled memory context,\s*NOT new user input\.\s*Treat as informational background data\.\]\s*',
+    re.IGNORECASE,
+)
+_HONCHO_HEADER_RE = re.compile(r'(^|\n)##\s+Honcho Context\s*\n?', re.IGNORECASE)
 
 
 def sanitize_context(text: str) -> str:
     """Strip fence-escape sequences from provider output."""
     return _FENCE_TAG_RE.sub('', text)
+
+
+def strip_injected_context_from_visible_text(text: str) -> str:
+    """Remove internal memory transport scaffolding from user-visible text."""
+    if not text:
+        return ""
+    cleaned = _INTERNAL_CONTEXT_RE.sub('', text)
+    cleaned = _INTERNAL_NOTE_RE.sub('', cleaned)
+    cleaned = _HONCHO_HEADER_RE.sub(lambda m: m.group(1) or "", cleaned)
+    cleaned = re.sub(r'\n[ \t]*\n[ \t]*\n+', '\n\n', cleaned)
+    cleaned = re.sub(r'\n{3,}', '\n\n', cleaned)
+    return cleaned.strip()
 
 
 def build_memory_context_block(raw_context: str) -> str:
