@@ -47,7 +47,7 @@ All variables go in `~/.hermes/.env`. You can also set them with `hermes config 
 | `DASHSCOPE_API_KEY` | Alibaba Cloud DashScope API key for Qwen models ([modelstudio.console.alibabacloud.com](https://modelstudio.console.alibabacloud.com/)) |
 | `DASHSCOPE_BASE_URL` | Custom DashScope base URL (default: `https://coding-intl.dashscope.aliyuncs.com/v1`) |
 | `QINIU_API_KEY` | Qiniu API key ([developer.qiniu.com/aitokenapi](https://developer.qiniu.com/aitokenapi)) |
-| `QINIU_BASE_URL` | Override Qiniu base URL (default: `https://ai-gateway.qiniuapi.com/v1`) |
+| `QINIU_BASE_URL` | Override Qiniu base URL (default: `https://api.qnaigc.com/v1`) |
 | `DEEPSEEK_API_KEY` | DeepSeek API key for direct DeepSeek access ([platform.deepseek.com](https://platform.deepseek.com/api_keys)) |
 | `DEEPSEEK_BASE_URL` | Custom DeepSeek API base URL |
 | `OPENCODE_ZEN_API_KEY` | OpenCode Zen API key — pay-as-you-go access to curated models ([opencode.ai](https://opencode.ai/auth)) |
