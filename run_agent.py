@@ -75,7 +75,7 @@ from tools.browser_tool import cleanup_browser
 from hermes_constants import OPENROUTER_BASE_URL
 
 # Agent internals extracted to agent/ package for modularity
-from agent.memory_manager import build_memory_context_block, strip_injected_context_from_visible_text
+from agent.memory_manager import build_memory_context_block
 from agent.retry_utils import jittered_backoff
 from agent.prompt_builder import (
     DEFAULT_AGENT_IDENTITY, PLATFORM_HINTS,
@@ -8479,11 +8479,6 @@ class AIAgent:
                     else:
                         assistant_message.content = str(raw)
 
-                if isinstance(assistant_message.content, str) and assistant_message.content:
-                    assistant_message.content = strip_injected_context_from_visible_text(
-                        assistant_message.content
-                    )
-
                 try:
                     from hermes_cli.plugins import invoke_hook as _invoke_hook
                     _assistant_tool_calls = getattr(assistant_message, "tool_calls", None) or []
@@ -9136,9 +9131,6 @@ class AIAgent:
             "cost_status": self.session_cost_status,
             "cost_source": self.session_cost_source,
         }
-        if result.get("final_response"):
-            result["final_response"] = strip_injected_context_from_visible_text(result["final_response"])
-            final_response = result["final_response"]
         self._response_was_previewed = False
         
         # Include interrupt message if one triggered the interrupt

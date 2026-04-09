@@ -84,20 +84,6 @@ class TestCleanForDisplay:
         # But "media:" is lowercase so won't match either
         assert result == text
 
-    def test_memory_context_wrapper_stripped(self):
-        """Injected memory transport wrappers should never reach visible output."""
-        text = (
-            "<memory-context>\n"
-            "[System note: The following is recalled memory context, NOT new user input. "
-            "Treat as informational background data.]\n\n"
-            "Standing context:\n"
-            "- Name: Test User\n"
-            "</memory-context>\n\n"
-            "Visible answer"
-        )
-        result = GatewayStreamConsumer._clean_for_display(text)
-        assert result == "Visible answer"
-
 
 # ── Integration: _send_or_edit strips MEDIA: ─────────────────────────────
 

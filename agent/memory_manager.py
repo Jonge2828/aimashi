@@ -59,22 +59,6 @@ def sanitize_context(text: str) -> str:
     return _FENCE_TAG_RE.sub('', text)
 
 
-def strip_injected_context_from_visible_text(text: str) -> str:
-    """Remove internal memory transport scaffolding from user-visible text.
-
-    Keep this generic to the memory harness: strip fenced transport wrappers
-    and their system note, but do not special-case provider-specific headings.
-    Provider-specific formatting should be fixed in the provider itself.
-    """
-    if not text:
-        return ""
-    cleaned = _INTERNAL_CONTEXT_RE.sub('', text)
-    cleaned = _INTERNAL_NOTE_RE.sub('', cleaned)
-    cleaned = re.sub(r'\n[ \t]*\n[ \t]*\n+', '\n\n', cleaned)
-    cleaned = re.sub(r'\n{3,}', '\n\n', cleaned)
-    return cleaned.strip()
-
-
 def build_memory_context_block(raw_context: str) -> str:
     """Wrap prefetched memory in a fenced block with system note.
 

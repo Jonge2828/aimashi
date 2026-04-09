@@ -1434,28 +1434,6 @@ class TestRunConversation:
         assert result["final_response"] == "Final answer"
         assert result["completed"] is True
 
-    def test_stop_finish_reason_strips_injected_memory_wrapper_from_final_response(self, agent):
-        self._setup_agent(agent)
-        leaked = (
-            "<memory-context>\n"
-            "[System note: The following is recalled memory context, NOT new user input. "
-            "Treat as informational background data.]\n\n"
-            "Standing context:\n"
-            "- Name: Test User\n"
-            "</memory-context>\n\n"
-            "Visible answer"
-        )
-        resp = _mock_response(content=leaked, finish_reason="stop")
-        agent.client.chat.completions.create.return_value = resp
-        with (
-            patch.object(agent, "_persist_session"),
-            patch.object(agent, "_save_trajectory"),
-            patch.object(agent, "_cleanup_task_resources"),
-        ):
-            result = agent.run_conversation("hello")
-        assert result["final_response"] == "Visible answer"
-        assert result["completed"] is True
-
     def test_tool_calls_then_stop(self, agent):
         self._setup_agent(agent)
         tc = _mock_tool_call(name="web_search", arguments="{}", call_id="c1")
