@@ -52,7 +52,6 @@ _INTERNAL_NOTE_RE = re.compile(
     r'\[System note:\s*The following is recalled memory context,\s*NOT new user input\.\s*Treat as informational background data\.\]\s*',
     re.IGNORECASE,
 )
-_HONCHO_HEADER_RE = re.compile(r'(^|\n)##\s+Honcho Context\s*\n?', re.IGNORECASE)
 
 
 def sanitize_context(text: str) -> str:
@@ -61,12 +60,16 @@ def sanitize_context(text: str) -> str:
 
 
 def strip_injected_context_from_visible_text(text: str) -> str:
-    """Remove internal memory transport scaffolding from user-visible text."""
+    """Remove internal memory transport scaffolding from user-visible text.
+
+    Keep this generic to the memory harness: strip fenced transport wrappers
+    and their system note, but do not special-case provider-specific headings.
+    Provider-specific formatting should be fixed in the provider itself.
+    """
     if not text:
         return ""
     cleaned = _INTERNAL_CONTEXT_RE.sub('', text)
     cleaned = _INTERNAL_NOTE_RE.sub('', cleaned)
-    cleaned = _HONCHO_HEADER_RE.sub(lambda m: m.group(1) or "", cleaned)
     cleaned = re.sub(r'\n[ \t]*\n[ \t]*\n+', '\n\n', cleaned)
     cleaned = re.sub(r'\n{3,}', '\n\n', cleaned)
     return cleaned.strip()
