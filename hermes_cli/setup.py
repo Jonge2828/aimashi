@@ -1036,7 +1036,7 @@ def setup_model_provider(config: dict, *, quick: bool = False):
             "kimi-coding": "Kimi / Moonshot",
             "minimax": "MiniMax",
             "minimax-cn": "MiniMax CN",
-            "qiniu": "Qiniu AI",
+            "qiniu": "Qiniu",
             "anthropic": "Anthropic",
             "ai-gateway": "AI Gateway",
             "custom": "your custom endpoint",

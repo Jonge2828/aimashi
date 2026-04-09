@@ -185,7 +185,7 @@ PROVIDER_REGISTRY: Dict[str, ProviderConfig] = {
     ),
     "qiniu": ProviderConfig(
         id="qiniu",
-        name="Qiniu AI",
+        name="Qiniu",
         auth_type="api_key",
         inference_base_url="https://api.qnaigc.com/v1",
         api_key_env_vars=("QINIU_API_KEY",),
@@ -836,7 +836,7 @@ def resolve_provider(
         "aigateway": "ai-gateway", "vercel": "ai-gateway", "vercel-ai-gateway": "ai-gateway",
         "opencode": "opencode-zen", "zen": "opencode-zen",
         "qwen-portal": "qwen-oauth", "qwen-cli": "qwen-oauth", "qwen-oauth": "qwen-oauth",
-        "qiniu-ai": "qiniu", "qiniuapi": "qiniu",
+        "qiniu-ai": "qiniu",
         "hf": "huggingface", "hugging-face": "huggingface", "huggingface-hub": "huggingface",
         "go": "opencode-go", "opencode-go-sub": "opencode-go",
         "kilo": "kilocode", "kilo-code": "kilocode", "kilo-gateway": "kilocode",

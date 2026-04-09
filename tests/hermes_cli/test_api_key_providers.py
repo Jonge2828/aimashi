@@ -106,7 +106,7 @@ class TestProviderRegistry:
         assert PROVIDER_REGISTRY["kimi-coding"].inference_base_url == "https://api.moonshot.ai/v1"
         assert PROVIDER_REGISTRY["minimax"].inference_base_url == "https://api.minimax.io/anthropic"
         assert PROVIDER_REGISTRY["minimax-cn"].inference_base_url == "https://api.minimaxi.com/anthropic"
-        assert PROVIDER_REGISTRY["qiniu"].inference_base_url == "https://ai-gateway.qiniuapi.com/v1"
+        assert PROVIDER_REGISTRY["qiniu"].inference_base_url == "https://api.qnaigc.com/v1"
         assert PROVIDER_REGISTRY["ai-gateway"].inference_base_url == "https://ai-gateway.vercel.sh/v1"
         assert PROVIDER_REGISTRY["kilocode"].inference_base_url == "https://api.kilo.ai/api/gateway"
         assert PROVIDER_REGISTRY["huggingface"].inference_base_url == "https://router.huggingface.co/v1"
@@ -463,7 +463,7 @@ class TestResolveApiKeyProviderCredentials:
         creds = resolve_api_key_provider_credentials("qiniu")
         assert creds["provider"] == "qiniu"
         assert creds["api_key"] == "qiniu-secret-key"
-        assert creds["base_url"] == "https://ai-gateway.qiniuapi.com/v1"
+        assert creds["base_url"] == "https://api.qnaigc.com/v1"
 
     def test_resolve_qiniu_custom_base_url(self, monkeypatch):
         monkeypatch.setenv("QINIU_API_KEY", "qiniu-key")

@@ -932,7 +932,7 @@ def select_provider_and_model(args=None):
         "ai-gateway": "AI Gateway",
         "kilocode": "Kilo Code",
         "alibaba": "Alibaba Cloud (DashScope)",
-        "qiniu": "Qiniu AI",
+        "qiniu": "Qiniu",
         "huggingface": "Hugging Face",
         "custom": "Custom endpoint",
     }
@@ -966,7 +966,7 @@ def select_provider_and_model(args=None):
         ("opencode-go", "OpenCode Go (open models, $10/month subscription)"),
         ("ai-gateway", "AI Gateway (Vercel — 200+ models, pay-per-use)"),
         ("alibaba", "Alibaba Cloud / DashScope Coding (Qwen + multi-provider)"),
-        ("qiniu", "Qiniu AI (Qwen + DeepSeek via OpenAI-compatible endpoint)"),
+        ("qiniu", "Qiniu (Qwen + DeepSeek via OpenAI-compatible endpoint)"),
     ]
 
     # Add user-defined custom providers from config.yaml
