@@ -979,6 +979,32 @@ _BOLD = "\033[1m"
 _DIM = "\033[2m"
 _RST = "\033[0m"
 
+def _is_inside_code_context(text: str, pos: int) -> bool:
+    """Check if position *pos* in *text* is inside a markdown code span or fenced code block.
+
+    Scans text up to *pos* and counts backtick boundaries to determine
+    whether the position falls inside inline code (single backticks) or
+    a fenced code block (triple backticks).  This is intentionally
+    lightweight — it doesn't need to be a full markdown parser, just
+    good enough for streaming buffers.
+    """
+    prefix = text[:pos]
+    # Check fenced code blocks (``` ... ```)
+    triple_count = prefix.count("```")
+    if triple_count % 2 == 1:
+        # Inside a fenced code block
+        return True
+    # Check inline code (` ... `) — but only outside fenced blocks.
+    # Remove fenced blocks from prefix before counting single backticks.
+    # Split by ``` and take only even-indexed segments (outside fences).
+    segments = prefix.split("```")
+    outside_fences = "".join(segments[i] for i in range(0, len(segments), 2))
+    single_count = outside_fences.count("`")
+    if single_count % 2 == 1:
+        return True
+    return False
+
+
 def _accent_hex() -> str:
     """Return the active skin accent color for legacy CLI output lines."""
     try:
@@ -2089,7 +2115,7 @@ class HermesCLI:
         if not getattr(self, "_in_reasoning_block", False):
             for tag in _OPEN_TAGS:
                 idx = self._stream_prefilt.find(tag)
-                if idx != -1:
+                if idx != -1 and not _is_inside_code_context(self._stream_prefilt, idx):
                     # Emit everything before the tag
                     before = self._stream_prefilt[:idx]
                     if before:
@@ -2118,7 +2144,7 @@ class HermesCLI:
         if getattr(self, "_in_reasoning_block", False):
             for tag in _CLOSE_TAGS:
                 idx = self._stream_prefilt.find(tag)
-                if idx != -1:
+                if idx != -1 and not _is_inside_code_context(self._stream_prefilt, idx):
                     self._in_reasoning_block = False
                     # When show_reasoning is on, route inner content to
                     # the reasoning display box instead of discarding.
