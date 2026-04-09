@@ -218,7 +218,7 @@ ALIASES: Dict[str, str] = {
     "alibaba-cloud": "alibaba",
 
     # qiniu
-    "qiniu-ai": "qiniu",
+    "qiniu": "qiniu",
 
     # huggingface
     "hf": "huggingface",

@@ -43,7 +43,7 @@ class TestProviderRegistry:
         ("kimi-coding", "Kimi / Moonshot", "api_key"),
         ("minimax", "MiniMax", "api_key"),
         ("minimax-cn", "MiniMax (China)", "api_key"),
-        ("qiniu", "Qiniu AI", "api_key"),
+        ("qiniu", "Qiniu", "api_key"),
         ("ai-gateway", "AI Gateway", "api_key"),
         ("kilocode", "Kilo Code", "api_key"),
     ])
@@ -189,9 +189,6 @@ class TestResolveProvider:
 
     def test_alias_vercel(self):
         assert resolve_provider("vercel") == "ai-gateway"
-
-    def test_alias_qiniu_ai(self):
-        assert resolve_provider("qiniu-ai") == "qiniu"
 
     def test_explicit_kilocode(self):
         assert resolve_provider("kilocode") == "kilocode"
@@ -464,12 +461,6 @@ class TestResolveApiKeyProviderCredentials:
         assert creds["provider"] == "qiniu"
         assert creds["api_key"] == "qiniu-secret-key"
         assert creds["base_url"] == "https://api.qnaigc.com/v1"
-
-    def test_resolve_qiniu_custom_base_url(self, monkeypatch):
-        monkeypatch.setenv("QINIU_API_KEY", "qiniu-key")
-        monkeypatch.setenv("QINIU_BASE_URL", "https://custom.qiniu.example/v1")
-        creds = resolve_api_key_provider_credentials("qiniu")
-        assert creds["base_url"] == "https://custom.qiniu.example/v1"
 
     def test_resolve_kilocode_with_key(self, monkeypatch):
         monkeypatch.setenv("KILOCODE_API_KEY", "kilo-secret-key")

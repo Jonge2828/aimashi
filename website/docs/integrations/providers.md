@@ -26,7 +26,7 @@ You need at least one way to connect to an LLM. Use `hermes model` to switch pro
 | **MiniMax** | `MINIMAX_API_KEY` in `~/.hermes/.env` (provider: `minimax`) |
 | **MiniMax China** | `MINIMAX_CN_API_KEY` in `~/.hermes/.env` (provider: `minimax-cn`) |
 | **Alibaba Cloud** | `DASHSCOPE_API_KEY` in `~/.hermes/.env` (provider: `alibaba`, aliases: `dashscope`, `qwen`) |
-| **Qiniu AI** | `QINIU_API_KEY` in `~/.hermes/.env` (provider: `qiniu`, aliases: `qiniu-ai`) |
+| **Qiniu AI** | `QINIU_API_KEY` in `~/.hermes/.env` (provider: `qiniu`) |
 | **Kilo Code** | `KILOCODE_API_KEY` in `~/.hermes/.env` (provider: `kilocode`) |
 | **OpenCode Zen** | `OPENCODE_ZEN_API_KEY` in `~/.hermes/.env` (provider: `opencode-zen`) |
 | **OpenCode Go** | `OPENCODE_GO_API_KEY` in `~/.hermes/.env` (provider: `opencode-go`) |
@@ -159,7 +159,7 @@ hermes chat --provider minimax-cn --model MiniMax-M2.7
 hermes chat --provider alibaba --model qwen3.5-plus
 # Requires: DASHSCOPE_API_KEY in ~/.hermes/.env
 
-# Qiniu AI (OpenAI-compatible gateway)
+# Qiniu (OpenAI-compatible gateway)
 hermes chat --provider qiniu --model Qwen/Qwen2.5-72B-Instruct
 # Requires: QINIU_API_KEY in ~/.hermes/.env
 ```
