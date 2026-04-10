@@ -2232,6 +2232,14 @@ def _setup_bluebubbles():
     print_info("   Install: https://docs.bluebubbles.app/helper-bundle/installation")
 
 
+def _setup_session():
+    """Configure Session messenger."""
+    print_header("Session")
+    if prompt_yes_no("Set up Session (decentralized messenger)?", False):
+        from hermes_cli.gateway import _setup_session
+        _setup_session()
+
+
 def _setup_webhooks():
     """Configure webhook integration."""
     print_header("Webhooks")
@@ -2287,6 +2295,7 @@ _GATEWAY_PLATFORMS = [
     ("Mattermost", "MATTERMOST_TOKEN", _setup_mattermost),
     ("WhatsApp", "WHATSAPP_ENABLED", _setup_whatsapp),
     ("BlueBubbles (iMessage)", "BLUEBUBBLES_SERVER_URL", _setup_bluebubbles),
+    ("Session", "SESSION_BOT_ID", _setup_session),
     ("Webhooks (GitHub, GitLab, etc.)", "WEBHOOK_ENABLED", _setup_webhooks),
 ]
 
@@ -2331,6 +2340,7 @@ def setup_gateway(config: dict):
         or get_env_value("MATRIX_PASSWORD")
         or get_env_value("WHATSAPP_ENABLED")
         or get_env_value("BLUEBUBBLES_SERVER_URL")
+        or get_env_value("SESSION_BOT_ID")
         or get_env_value("WEBHOOK_ENABLED")
     )
     if any_messaging:
@@ -2352,6 +2362,8 @@ def setup_gateway(config: dict):
             missing_home.append("Slack")
         if get_env_value("BLUEBUBBLES_SERVER_URL") and not get_env_value("BLUEBUBBLES_HOME_CHANNEL"):
             missing_home.append("BlueBubbles")
+        if get_env_value("SESSION_BOT_ID") and not get_env_value("SESSION_HOME_CHANNEL"):
+            missing_home.append("Session")
 
         if missing_home:
             print()
@@ -3221,6 +3233,8 @@ def _run_quick_setup(config: dict, hermes_home):
                 plat = "Discord"
             elif "SLACK" in name:
                 plat = "Slack"
+            elif "SESSION" in name:
+                plat = "Session"
             else:
                 continue
             if plat not in platforms:
@@ -3232,6 +3246,7 @@ def _run_quick_setup(config: dict, hermes_home):
                 "Telegram": "📱 Telegram",
                 "Discord": "💬 Discord",
                 "Slack": "💼 Slack",
+                "Session": "🔒 Session",
             }.get(p, p)
             for p in platform_order
         ]
@@ -3244,7 +3259,7 @@ def _run_quick_setup(config: dict, hermes_home):
         for idx in selected_indices:
             plat = platform_order[idx]
             vars_list = platforms[plat]
-            emoji = {"Telegram": "📱", "Discord": "💬", "Slack": "💼"}.get(plat, "")
+            emoji = {"Telegram": "📱", "Discord": "💬", "Slack": "💼", "Session": "🔒"}.get(plat, "")
             print()
             print(color(f"  ─── {emoji} {plat} ───", Colors.CYAN))
             print()
