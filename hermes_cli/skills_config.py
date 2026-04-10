@@ -24,6 +24,7 @@ PLATFORMS = {
     "whatsapp": "📱 WhatsApp",
     "signal":   "📡 Signal",
     "bluebubbles": "💬 BlueBubbles",
+    "session":  "🔒 Session",
     "email":    "📧 Email",
     "homeassistant": "🏠 Home Assistant",
     "mattermost": "💬 Mattermost",
