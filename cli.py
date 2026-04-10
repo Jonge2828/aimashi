@@ -280,7 +280,27 @@ def load_cli_config() -> Dict[str, Any]:
             "skin": "default",
         },
         "clarify": {
-            "timeout": 120,  # Seconds to wait for a clarify answer before auto-proceeding
+            "timeout": 120,  # Seconds of no user activity before AUTO clarify mode proceeds
+            "default_wait_mode": "wait",  # wait | auto
+        },
+        "blocked_wait_proxy": {
+            "enabled": False,
+            "launcher": "auto",
+            "profile": "",
+            "gateway_autostart": True,
+            "model": "",
+            "provider": "",
+            "base_url": "",
+            "api_key": "",
+            "context_char_budget": 32000,
+            "setup_prompt_timeout": 90,
+            "identity_prompt": "",
+            "kinds": {
+                "clarify": {"enabled": False, "instructions": "", "launcher": "", "profile": ""},
+                "delegate": {"enabled": False, "instructions": "", "launcher": "", "profile": ""},
+                "approval": {"enabled": False, "instructions": "", "launcher": "", "profile": ""},
+                "update": {"enabled": False, "instructions": "", "launcher": "", "profile": ""},
+            },
         },
         "code_execution": {
             "timeout": 300,    # Max seconds a sandbox script can run before being killed (5 min)
@@ -307,6 +327,8 @@ def load_cli_config() -> Dict[str, Any]:
             "provider": "",    # Subagent provider override (empty = inherit parent provider)
             "base_url": "",    # Direct OpenAI-compatible endpoint for subagents
             "api_key": "",     # API key for delegation.base_url (falls back to OPENAI_API_KEY)
+            "watchdog_idle_seconds": 180,
+            "watchdog_same_tool_limit": 8,
         },
     }
     
@@ -1494,6 +1516,7 @@ class HermesCLI:
         resume: str = None,
         checkpoints: bool = False,
         pass_session_id: bool = False,
+        gateway_session_mode: bool = False,
     ):
         """
         Initialize the Hermes CLI.
@@ -1513,6 +1536,7 @@ class HermesCLI:
         # Initialize Rich console
         self.console = Console()
         self.config = CLI_CONFIG
+        self.gateway_session_mode = bool(gateway_session_mode)
         self.compact = compact if compact is not None else CLI_CONFIG["display"].get("compact", False)
         # tool_progress: "off", "new", "all", "verbose" (from config.yaml display section)
         # YAML 1.1 parses bare `off` as boolean False — normalise to string.
@@ -1527,6 +1551,11 @@ class HermesCLI:
         # busy_input_mode: "interrupt" (Enter interrupts current run) or "queue" (Enter queues for next turn)
         _bim = CLI_CONFIG["display"].get("busy_input_mode", "interrupt")
         self.busy_input_mode = "queue" if str(_bim).strip().lower() == "queue" else "interrupt"
+
+        clarify_cfg = CLI_CONFIG.get("clarify", {}) or {}
+        self._clarify_auto_timeout_seconds = max(1, int(clarify_cfg.get("timeout", 120) or 120))
+        _clarify_mode = str(clarify_cfg.get("default_wait_mode", "wait") or "wait").strip().lower()
+        self._clarify_wait_mode_default = "auto" if _clarify_mode == "auto" else "wait"
 
         self.verbose = verbose if verbose is not None else (self.tool_progress_mode == "verbose")
         
@@ -1583,9 +1612,16 @@ class HermesCLI:
         )
         self._provider_source: Optional[str] = None
         self.provider = self.requested_provider
+        from hermes_cli.context_limit import CONTEXT_MODE_DEFAULT, CONTEXT_MODE_PROFILES
+
         self.api_mode = "chat_completions"
         self.acp_command: Optional[str] = None
         self.acp_args: list[str] = []
+        _default_context_profile = CONTEXT_MODE_PROFILES[CONTEXT_MODE_DEFAULT]
+        self.context_length_override: Optional[int] = int(_default_context_profile["context_length"])
+        self.context_compaction_threshold: float = float(
+            _default_context_profile["compression_threshold"]
+        )
         self.base_url = (
             base_url
             or CLI_CONFIG["model"].get("base_url", "")
@@ -1712,10 +1748,12 @@ class HermesCLI:
         self._pending_input = queue.Queue()
         self._interrupt_queue = queue.Queue()
         self._should_exit = False
+        self._detaching_gateway_session = False
         self._last_ctrl_c_time = 0
         self._clarify_state = None
         self._clarify_freetext = False
         self._clarify_deadline = 0
+        self._clarify_last_typing_at = 0.0
         self._sudo_state = None
         self._sudo_deadline = 0
         self._modal_input_snapshot = None
@@ -1750,6 +1788,20 @@ class HermesCLI:
         self._background_tasks: Dict[str, threading.Thread] = {}
         self._background_task_counter = 0
 
+    def _detach_gateway_session_and_exit(self, event, *, message: str) -> bool:
+        """Detach this terminal client from a gateway-hosted session without cancelling it."""
+        if not (self.gateway_session_mode and self._agent_running and self.agent and hasattr(self.agent, "detach")):
+            return False
+        self._detaching_gateway_session = True
+        self._should_exit = True
+        print(f"\n{message}")
+        try:
+            self.agent.detach()
+        except Exception:
+            logger.debug("Failed to detach gateway session cleanly", exc_info=True)
+        event.app.exit()
+        return True
+
     def _invalidate(self, min_interval: float = 0.25) -> None:
         """Throttled UI repaint — prevents terminal blinking on slow/SSH connections."""
         import time as _time
@@ -1773,6 +1825,87 @@ class HermesCLI:
         safe_percent = max(0, min(100, percent_used or 0))
         filled = round((safe_percent / 100) * width)
         return f"[{('█' * filled) + ('░' * max(0, width - filled))}]"
+
+    def _current_context_limit(self) -> Optional[int]:
+        agent = getattr(self, "agent", None)
+        compressor = getattr(agent, "context_compressor", None) if agent else None
+        context_length = getattr(compressor, "context_length", None) if compressor else None
+        if context_length:
+            return int(context_length)
+        override = getattr(self, "context_length_override", None)
+        return int(override) if override else None
+
+    def _current_context_threshold(self) -> Optional[float]:
+        agent = getattr(self, "agent", None)
+        compressor = getattr(agent, "context_compressor", None) if agent else None
+        threshold_percent = getattr(compressor, "threshold_percent", None) if compressor else None
+        if threshold_percent is not None:
+            return float(threshold_percent)
+        threshold_percent = getattr(self, "context_compaction_threshold", None)
+        return float(threshold_percent) if threshold_percent is not None else None
+
+    def _current_context_mode(self) -> str:
+        from hermes_cli.context_limit import detect_context_mode
+
+        return (
+            detect_context_mode(
+                self._current_context_limit(),
+                self._current_context_threshold(),
+            )
+            or "custom"
+        )
+
+    def _set_session_context_profile(
+        self,
+        *,
+        context_length: int | None,
+        compression_threshold: float | None,
+    ) -> int:
+        if context_length is not None:
+            self.context_length_override = int(context_length)
+        if compression_threshold is not None:
+            self.context_compaction_threshold = float(compression_threshold)
+
+        applied = self.context_length_override or 0
+        if self.agent:
+            if hasattr(self.agent, "set_context_profile"):
+                applied = self.agent.set_context_profile(
+                    context_length=self.context_length_override,
+                    compression_threshold=self.context_compaction_threshold,
+                )
+            elif hasattr(self.agent, "set_context_length_override"):
+                applied = self.agent.set_context_length_override(self.context_length_override)
+
+        if hasattr(self, "_invalidate"):
+            self._invalidate()
+        return int(applied or 0)
+
+    def _print_context_profile_status(
+        self,
+        *,
+        context_mode: str,
+        context_length: int,
+        compression_threshold: float | None,
+    ) -> None:
+        _cprint(f"  {_GOLD}Context mode: {context_mode}{_RST}")
+        _cprint(f"  {_GOLD}Context limit: {context_length:,} tokens{_RST}")
+        if compression_threshold is not None:
+            threshold_tokens = int(context_length * compression_threshold)
+            _cprint(
+                "  "
+                f"{_DIM}Auto-compaction at {int(compression_threshold * 100)}% = "
+                f"{threshold_tokens:,} tokens{_RST}"
+            )
+        _cprint(f"  {_DIM}Session only — not saved to config. Resets on /new or /resume.{_RST}")
+
+    def _reset_session_context_mode(self) -> None:
+        from hermes_cli.context_limit import CONTEXT_MODE_DEFAULT, CONTEXT_MODE_PROFILES
+
+        profile = CONTEXT_MODE_PROFILES[CONTEXT_MODE_DEFAULT]
+        self._set_session_context_profile(
+            context_length=int(profile["context_length"]),
+            compression_threshold=float(profile["compression_threshold"]),
+        )
 
     def _get_status_bar_snapshot(self) -> Dict[str, Any]:
         # Prefer the agent's model name — it updates on fallback.
@@ -2027,6 +2160,21 @@ class HermesCLI:
             return frags
         except Exception:
             return [("class:status-bar", f" {self._build_status_bar_text()} ")]
+
+    def _fallback_model_for_provider(self, resolved_provider: str) -> str:
+        """Return a stable default model slug for a provider when config is blank."""
+        try:
+            from hermes_cli.models import OPENROUTER_MODELS, _PROVIDER_MODELS, normalize_provider
+
+            normalized = normalize_provider(resolved_provider)
+            if normalized == "openrouter":
+                return OPENROUTER_MODELS[0][0] if OPENROUTER_MODELS else ""
+            provider_models = _PROVIDER_MODELS.get(normalized, [])
+            if provider_models:
+                return str(provider_models[0]).strip()
+        except Exception:
+            logger.debug("Could not derive fallback model for provider %s", resolved_provider, exc_info=True)
+        return ""
 
     def _normalize_model_for_provider(self, resolved_provider: str) -> bool:
         """Normalize provider-specific model IDs and routing."""
@@ -2612,6 +2760,11 @@ class HermesCLI:
         # Normalize model for the resolved provider (e.g. swap non-Codex
         # models when provider is openai-codex).  Fixes #651.
         model_changed = self._normalize_model_for_provider(resolved_provider)
+        if not (self.model or "").strip():
+            fallback_model = self._fallback_model_for_provider(resolved_provider)
+            if fallback_model:
+                self.model = fallback_model
+                model_changed = True
 
         # AIAgent/OpenAI client holds auth at init time, so rebuild if key,
         # routing, or the effective model changed.
@@ -2724,47 +2877,87 @@ class HermesCLI:
                 "credential_pool": getattr(self, "_credential_pool", None),
             }
             effective_model = model_override or self.model
-            self.agent = AIAgent(
-                model=effective_model,
-                api_key=runtime.get("api_key"),
-                base_url=runtime.get("base_url"),
-                provider=runtime.get("provider"),
-                api_mode=runtime.get("api_mode"),
-                acp_command=runtime.get("command"),
-                acp_args=runtime.get("args"),
-                credential_pool=runtime.get("credential_pool"),
-                max_iterations=self.max_turns,
-                enabled_toolsets=self.enabled_toolsets,
-                verbose_logging=self.verbose,
-                quiet_mode=not self.verbose,
-                ephemeral_system_prompt=self.system_prompt if self.system_prompt else None,
-                prefill_messages=self.prefill_messages or None,
-                reasoning_config=self.reasoning_config,
-                service_tier=self.service_tier,
-                request_overrides=request_overrides,
-                providers_allowed=self._providers_only,
-                providers_ignored=self._providers_ignore,
-                providers_order=self._providers_order,
-                provider_sort=self._provider_sort,
-                provider_require_parameters=self._provider_require_params,
-                provider_data_collection=self._provider_data_collection,
-                session_id=self.session_id,
-                platform="cli",
-                session_db=self._session_db,
-                clarify_callback=self._clarify_callback,
-                reasoning_callback=self._current_reasoning_callback(),
+            if self.gateway_session_mode:
+                from hermes_cli.gateway_session_client import (
+                    GatewaySessionAgentProxy,
+                    ensure_gateway_session_bridge,
+                )
 
-                fallback_model=self._fallback_model,
-                thinking_callback=self._on_thinking,
-                checkpoints_enabled=self.checkpoints_enabled,
-                checkpoint_max_snapshots=self.checkpoint_max_snapshots,
-                pass_session_id=self.pass_session_id,
-                tool_progress_callback=self._on_tool_progress,
-                tool_start_callback=self._on_tool_start if self._inline_diffs_enabled else None,
-                tool_complete_callback=self._on_tool_complete if self._inline_diffs_enabled else None,
-                stream_delta_callback=self._stream_delta if self.streaming_enabled else None,
-                tool_gen_callback=self._on_tool_gen_start if self.streaming_enabled else None,
-            )
+                endpoint = ensure_gateway_session_bridge()
+
+                self.agent = GatewaySessionAgentProxy(
+                    endpoint=endpoint,
+                    session_id=self.session_id,
+                    model=effective_model,
+                    provider=runtime.get("provider"),
+                    api_key=runtime.get("api_key"),
+                    base_url=runtime.get("base_url"),
+                    api_mode=runtime.get("api_mode"),
+                    enabled_toolsets=self.enabled_toolsets,
+                    service_tier=self.service_tier,
+                    context_length_override=self.context_length_override,
+                    compression_threshold=self.context_compaction_threshold,
+                    verbose_logging=self.verbose,
+                    quiet_mode=not self.verbose,
+                    ephemeral_system_prompt=self.system_prompt if self.system_prompt else None,
+                    tool_progress_callback=self._on_tool_progress,
+                    reasoning_callback=self._current_reasoning_callback(),
+                    clarify_callback=self._clarify_callback,
+                )
+            else:
+                self.agent = AIAgent(
+                    model=effective_model,
+                    api_key=runtime.get("api_key"),
+                    base_url=runtime.get("base_url"),
+                    provider=runtime.get("provider"),
+                    api_mode=runtime.get("api_mode"),
+                    acp_command=runtime.get("command"),
+                    acp_args=runtime.get("args"),
+                    credential_pool=runtime.get("credential_pool"),
+                    max_iterations=self.max_turns,
+                    enabled_toolsets=self.enabled_toolsets,
+                    verbose_logging=self.verbose,
+                    quiet_mode=not self.verbose,
+                    ephemeral_system_prompt=self.system_prompt if self.system_prompt else None,
+                    prefill_messages=self.prefill_messages or None,
+                    reasoning_config=self.reasoning_config,
+                    service_tier=self.service_tier,
+                    request_overrides=request_overrides,
+                    providers_allowed=self._providers_only,
+                    providers_ignored=self._providers_ignore,
+                    providers_order=self._providers_order,
+                    provider_sort=self._provider_sort,
+                    provider_require_parameters=self._provider_require_params,
+                    provider_data_collection=self._provider_data_collection,
+                    session_id=self.session_id,
+                    platform="cli",
+                    session_db=self._session_db,
+                    clarify_callback=self._clarify_callback,
+                    reasoning_callback=self._current_reasoning_callback(),
+                    fallback_model=self._fallback_model,
+                    thinking_callback=self._on_thinking,
+                    checkpoints_enabled=self.checkpoints_enabled,
+                    checkpoint_max_snapshots=self.checkpoint_max_snapshots,
+                    pass_session_id=self.pass_session_id,
+                    tool_progress_callback=self._on_tool_progress,
+                    tool_start_callback=self._on_tool_start if self._inline_diffs_enabled else None,
+                    tool_complete_callback=self._on_tool_complete if self._inline_diffs_enabled else None,
+                    stream_delta_callback=self._stream_delta if self.streaming_enabled else None,
+                    tool_gen_callback=self._on_tool_gen_start if self.streaming_enabled else None,
+                )
+                self._set_session_context_profile(
+                    context_length=self.context_length_override,
+                    compression_threshold=self.context_compaction_threshold,
+                )
+                try:
+                    local_store = getattr(self, "_local_todo_store", None)
+                    if local_store and hasattr(local_store, "read") and hasattr(self.agent, "_todo_store"):
+                        seed_items = local_store.read()
+                        if seed_items and not self.agent._todo_store.has_items():
+                            self.agent._todo_store.write(seed_items, merge=False)
+                except Exception:
+                    pass
+
             # Store reference for atexit memory provider shutdown
             global _active_agent_ref
             _active_agent_ref = self.agent
@@ -6067,6 +6260,35 @@ class HermesCLI:
         is doing during tool execution (fills the gap between thinking
         spinner and next response).  Also plays audio cue in voice mode.
         """
+        if event_type in ("subagent.heartbeat", "subagent.warning"):
+            marker = "⚠️" if event_type == "subagent.warning" else "💓"
+            label = preview or function_name or "subagent active"
+            self._spinner_text = f"{marker} {label}"
+            self._invalidate(min_interval=0)
+            return
+
+        if event_type == "agent.activity":
+            activity = kwargs.get("activity") or {}
+            wait_state = activity.get("wait_state") or {}
+            if wait_state:
+                kind = str(wait_state.get("kind") or "waiting")
+                mode = str(wait_state.get("mode") or "wait").upper()
+                question = str(wait_state.get("question_preview") or "").strip()
+                label = f"⏳ {kind} ({mode})"
+                if question:
+                    label += f": {question[:48]}"
+                self._spinner_text = label
+            elif activity.get("active_children_count"):
+                child = (activity.get("active_children") or [{}])[0]
+                child_desc = child.get("current_tool") or child.get("last_activity_desc") or "delegate active"
+                self._spinner_text = f"💓 {child_desc}"
+            else:
+                desc = activity.get("last_activity_desc") or activity.get("current_tool")
+                if desc:
+                    self._spinner_text = str(desc)
+            self._invalidate(min_interval=0)
+            return
+
         # Only act on tool.started; ignore tool.completed, reasoning.available, etc.
         if event_type != "tool.started":
             return
@@ -6079,7 +6301,7 @@ class HermesCLI:
             if _pl > 0 and len(label) > _pl:
                 label = label[:_pl - 3] + "..."
             self._spinner_text = f"{emoji} {label}"
-            self._invalidate()
+            self._invalidate(min_interval=0)
 
         if not self._voice_mode:
             return
@@ -6524,68 +6746,124 @@ class HermesCLI:
         for line in reqs["details"].split("\n"):
             _cprint(f"    {line}")
 
+    def _set_clarify_wait_mode(self, mode: str, *, persist: bool = True) -> str:
+        """Set the default clarify wait mode and optionally persist it."""
+        normalized = "auto" if str(mode or "").strip().lower() == "auto" else "wait"
+        self._clarify_wait_mode_default = normalized
+        if persist:
+            save_config_value("clarify.default_wait_mode", normalized)
+            try:
+                CLI_CONFIG.setdefault("clarify", {})["default_wait_mode"] = normalized
+            except Exception:
+                pass
+        if self._clarify_state is not None:
+            self._clarify_state["wait_mode"] = normalized
+            self._refresh_clarify_agent_wait_state()
+            self._invalidate(min_interval=0)
+        return normalized
+
+    def _refresh_clarify_agent_wait_state(self) -> None:
+        state = self._clarify_state or {}
+        agent = getattr(self, "agent", None)
+        if not agent or not hasattr(agent, "set_wait_state"):
+            return
+        if not state:
+            try:
+                agent.clear_wait_state()
+            except Exception:
+                pass
+            return
+        try:
+            typing_idle = max(0.0, time.monotonic() - float(self._clarify_last_typing_at or 0.0))
+            agent.set_wait_state(
+                "clarify",
+                mode=state.get("wait_mode") or self._clarify_wait_mode_default,
+                question_preview=str(state.get("question", ""))[:160],
+                choices_count=len(state.get("choices") or []),
+                typing_active=bool(self._clarify_freetext and self._app and self._app.current_buffer.text.strip()),
+                typing_idle_seconds=round(typing_idle, 1),
+            )
+        except Exception:
+            pass
+
     def _clarify_callback(self, question, choices):
         """
         Platform callback for the clarify tool. Called from the agent thread.
 
         Sets up the interactive selection UI (or freetext prompt for open-ended
         questions), then blocks until the user responds via the prompt_toolkit
-        key bindings.  If no response arrives within the configured timeout the
-        question is dismissed and the agent is told to decide on its own.
+        key bindings. WAIT mode blocks indefinitely until the user responds or
+        cancels. AUTO mode proceeds after the configured idle timeout.
         """
         import time as _time
 
-        timeout = CLI_CONFIG.get("clarify", {}).get("timeout", 120)
+        timeout = self._clarify_auto_timeout_seconds
         response_queue = queue.Queue()
         is_open_ended = not choices
+        wait_mode = self._clarify_wait_mode_default
 
         self._clarify_state = {
             "question": question,
             "choices": choices if not is_open_ended else [],
             "selected": 0,
             "response_queue": response_queue,
+            "wait_mode": wait_mode,
         }
-        self._clarify_deadline = _time.monotonic() + timeout
+        self._clarify_last_typing_at = _time.monotonic()
+        self._clarify_deadline = (_time.monotonic() + timeout) if wait_mode == "auto" else 0
         # Open-ended questions skip straight to freetext input
         self._clarify_freetext = is_open_ended
+        self._refresh_clarify_agent_wait_state()
 
         # Trigger prompt_toolkit repaint from this (non-main) thread
-        self._invalidate()
+        self._invalidate(min_interval=0)
 
-        # Poll for the user's response.  The countdown in the hint line
-        # updates on each invalidate — but frequent repaints cause visible
-        # flicker in some terminals (Kitty, ghostty).  We only refresh the
-        # countdown every 5 s; selection changes (↑/↓) trigger instant
-        # Poll for the user's response.  The countdown in the hint line
-        # updates on each invalidate — but frequent repaints cause visible
-        # flicker in some terminals (Kitty, ghostty).  We only refresh the
-        # countdown every 5 s; selection changes (↑/↓) trigger instant
-        # repaints via the key bindings.
         _last_countdown_refresh = _time.monotonic()
         while True:
             try:
                 result = response_queue.get(timeout=1)
                 self._clarify_deadline = 0
+                self._clarify_state = None
+                self._clarify_freetext = False
+                self._refresh_clarify_agent_wait_state()
+                self._invalidate(min_interval=0)
                 return result
             except queue.Empty:
-                remaining = self._clarify_deadline - _time.monotonic()
-                if remaining <= 0:
-                    break
-                # Only repaint every 5 s for the countdown — avoids flicker
                 now = _time.monotonic()
-                if now - _last_countdown_refresh >= 5.0:
+                state = self._clarify_state or {}
+                active_mode = state.get("wait_mode", wait_mode)
+                if active_mode == "auto":
+                    if not self._clarify_deadline:
+                        self._clarify_deadline = now + timeout
+                    if self._clarify_freetext:
+                        draft_text = ""
+                        if getattr(self, "_app", None) and self._app.current_buffer:
+                            draft_text = self._app.current_buffer.text.strip()
+                        typing_active = bool(draft_text)
+                        if typing_active:
+                            self._clarify_last_typing_at = now
+                        idle_for = now - float(self._clarify_last_typing_at or now)
+                        self._refresh_clarify_agent_wait_state()
+                        if idle_for < timeout:
+                            if now - _last_countdown_refresh >= 1.0:
+                                _last_countdown_refresh = now
+                                self._invalidate(min_interval=0)
+                            continue
+                    remaining = self._clarify_deadline - now
+                    if remaining <= 0:
+                        break
+                if now - _last_countdown_refresh >= 1.0:
                     _last_countdown_refresh = now
-                    self._invalidate()
-                if now - _last_countdown_refresh >= 5.0:
-                    _last_countdown_refresh = now
-                    self._invalidate()
+                    self._refresh_clarify_agent_wait_state()
+                    self._invalidate(min_interval=0)
 
-        # Timed out — tear down the UI and let the agent decide
+        # AUTO timed out — tear down the UI and let the agent decide
         self._clarify_state = None
         self._clarify_freetext = False
         self._clarify_deadline = 0
-        self._invalidate()
-        _cprint(f"\n{_DIM}(clarify timed out after {timeout}s — agent will decide){_RST}")
+        self._refresh_clarify_agent_wait_state()
+        self._invalidate(min_interval=0)
+        _cprint(f"\n{_DIM}(clarify AUTO mode timed out after {timeout}s of inactivity — agent will decide){_RST}")
         return (
             "The user did not provide a response within the time limit. "
             "Use your best judgement to make the choice and proceed."
@@ -7124,6 +7402,9 @@ class HermesCLI:
             # Update history with full conversation
             self.conversation_history = result.get("messages", self.conversation_history) if result else self.conversation_history
 
+            if result and result.get("detached"):
+                return None
+
             # Get the final response
             response = result.get("final_response", "") if result else ""
 
@@ -7567,7 +7848,8 @@ class HermesCLI:
         # the prompt_toolkit UI switches to a selection mode.
         self._clarify_state = None      # dict with question, choices, selected, response_queue
         self._clarify_freetext = False  # True when user chose "Other" and is typing
-        self._clarify_deadline = 0      # monotonic timestamp when the clarify times out
+        self._clarify_deadline = 0      # monotonic timestamp when AUTO clarify mode proceeds
+        self._clarify_last_typing_at = 0.0
 
         # Sudo password prompt state (similar mechanism to clarify)
         self._sudo_state = None         # dict with response_queue when active
@@ -7668,6 +7950,8 @@ class HermesCLI:
                     self._clarify_state["response_queue"].put(text)
                     self._clarify_state = None
                     self._clarify_freetext = False
+                    self._clarify_deadline = 0
+                    self._refresh_clarify_agent_wait_state()
                     event.app.current_buffer.reset()
                     event.app.invalidate()
                 return
@@ -7680,10 +7964,14 @@ class HermesCLI:
                 if selected < len(choices):
                     state["response_queue"].put(choices[selected])
                     self._clarify_state = None
+                    self._clarify_deadline = 0
+                    self._refresh_clarify_agent_wait_state()
                     event.app.invalidate()
                 else:
                     # "Other" selected → switch to freetext
                     self._clarify_freetext = True
+                    self._clarify_last_typing_at = time.monotonic()
+                    self._refresh_clarify_agent_wait_state()
                     event.app.invalidate()
                 return
 
@@ -7779,6 +8067,16 @@ class HermesCLI:
                 self._clarify_state["selected"] = min(max_idx, self._clarify_state["selected"] + 1)
                 event.app.invalidate()
 
+        @kb.add('escape', 'a', filter=Condition(lambda: bool(self._clarify_state)))
+        def clarify_set_auto(event):
+            self._set_clarify_wait_mode("auto")
+            event.app.invalidate()
+
+        @kb.add('escape', 'w', filter=Condition(lambda: bool(self._clarify_state)))
+        def clarify_set_wait(event):
+            self._set_clarify_wait_mode("wait")
+            event.app.invalidate()
+
         # --- Dangerous command approval: arrow-key navigation ---
 
         @kb.add('up', filter=Condition(lambda: bool(self._approval_state)))
@@ -7872,11 +8170,18 @@ class HermesCLI:
                 )
                 self._clarify_state = None
                 self._clarify_freetext = False
+                self._clarify_deadline = 0
+                self._refresh_clarify_agent_wait_state()
                 event.app.current_buffer.reset()
                 event.app.invalidate()
                 return
 
             if self._agent_running and self.agent:
+                if self._detach_gateway_session_and_exit(
+                    event,
+                    message="⚡ Detaching from gateway-hosted session...",
+                ):
+                    return
                 if now - self._last_ctrl_c_time < 2.0:
                     print("\n⚡ Force exiting...")
                     self._should_exit = True
@@ -7900,6 +8205,11 @@ class HermesCLI:
         @kb.add('c-d')
         def handle_ctrl_d(event):
             """Handle Ctrl+D - exit."""
+            if self._detach_gateway_session_and_exit(
+                event,
+                message="⚡ Detaching from gateway-hosted session...",
+            ):
+                return
             self._should_exit = True
             event.app.exit()
 
@@ -8126,6 +8436,11 @@ class HermesCLI:
         _paste_just_collapsed = [False]
 
         def _on_text_changed(buf):
+            if cli_ref._clarify_state and cli_ref._clarify_freetext:
+                cli_ref._clarify_last_typing_at = time.monotonic()
+                cli_ref._refresh_clarify_agent_wait_state()
+                cli_ref._invalidate(min_interval=0)
+
             """Detect large pastes and collapse them to a file reference.
 
             When bracketed paste is available, handle_paste collapses
@@ -8210,6 +8525,14 @@ class HermesCLI:
                 status = cli_ref._command_status or "Processing command..."
                 return f"{frame} {status}"
             if cli_ref._agent_running:
+                _agent = getattr(cli_ref, "agent", None)
+                if _agent and hasattr(_agent, "get_activity_summary"):
+                    try:
+                        _activity = _agent.get_activity_summary()
+                        if _activity.get("current_tool") == "delegate_task" and _activity.get("active_children_count"):
+                            return "type a message + Enter to interrupt and redirect delegation, Ctrl+C to cancel"
+                    except Exception:
+                        pass
                 return "type a message + Enter to interrupt, Ctrl+C to cancel"
             if cli_ref._voice_mode:
                 return "type or Ctrl+B to record"
@@ -8245,16 +8568,20 @@ class HermesCLI:
                 ]
 
             if cli_ref._clarify_state:
-                remaining = max(0, int(cli_ref._clarify_deadline - _time.monotonic()))
-                countdown = f'  ({remaining}s)' if cli_ref._clarify_deadline else ''
+                _mode = (cli_ref._clarify_state.get("wait_mode") or cli_ref._clarify_wait_mode_default).upper()
+                remaining = max(0, int(cli_ref._clarify_deadline - _time.monotonic())) if cli_ref._clarify_deadline else 0
+                countdown = f'  ({remaining}s idle)' if cli_ref._clarify_deadline else '  (waiting)'
+                mode_hint = f'  mode={_mode} · Esc+A auto · Esc+W wait'
                 if cli_ref._clarify_freetext:
                     return [
                         ('class:hint', '  type your answer and press Enter'),
                         ('class:clarify-countdown', countdown),
+                        ('class:hint', mode_hint),
                     ]
                 return [
                     ('class:hint', '  ↑/↓ to select, Enter to confirm'),
                     ('class:clarify-countdown', countdown),
+                    ('class:hint', mode_hint),
                 ]
 
             if cli_ref._command_running:
@@ -8338,14 +8665,15 @@ class HermesCLI:
                 else "  Other (type your answer)"
             )
             preview_lines.extend(_wrap_panel_text(other_label, 60, subsequent_indent="  "))
-            box_width = _panel_box_width("Hermes needs your input", preview_lines)
+            title = f"Hermes needs your input · {(state.get('wait_mode') or cli_ref._clarify_wait_mode_default).upper()}"
+            box_width = _panel_box_width(title, preview_lines)
             inner_text_width = max(8, box_width - 2)
 
             lines = []
             # Box top border
             lines.append(('class:clarify-border', '╭─ '))
-            lines.append(('class:clarify-title', 'Hermes needs your input'))
-            lines.append(('class:clarify-border', ' ' + ('─' * max(0, box_width - len("Hermes needs your input") - 3)) + '╮\n'))
+            lines.append(('class:clarify-title', title))
+            lines.append(('class:clarify-border', ' ' + ('─' * max(0, box_width - len(title) - 3)) + '╮\n'))
             _append_blank_panel_line(lines, 'class:clarify-border', box_width)
 
             # Question text
@@ -9074,6 +9402,13 @@ def main(
     
     parsed_skills = _parse_skills_argument(skills)
 
+    gateway_session_mode = (
+        not query
+        and sys.stdin.isatty()
+        and str(os.getenv("HERMES_GATEWAY_SESSION_MODE", "1")).strip().lower()
+        not in {"0", "false", "no", "off"}
+    )
+
     # Create CLI instance
     cli = HermesCLI(
         model=model,
@@ -9087,6 +9422,7 @@ def main(
         resume=resume,
         checkpoints=checkpoints,
         pass_session_id=pass_session_id,
+        gateway_session_mode=gateway_session_mode,
     )
 
     if parsed_skills:
