@@ -4884,11 +4884,22 @@ class AIAgent:
         return transformed
 
     def _anthropic_preserve_dots(self) -> bool:
-        """True when using Alibaba/DashScope anthropic-compatible endpoint (model names keep dots, e.g. qwen3.5-plus)."""
+        """True when the endpoint expects model names with dots preserved.
+
+        Dot-to-hyphen conversion is only needed for official Anthropic and
+        OpenRouter URLs.  All other custom base_urls (proxies, alternative
+        providers) receive the model name as-is so they aren't broken by
+        the rewrite.
+        """
         if (getattr(self, "provider", "") or "").lower() == "alibaba":
             return True
         base = (getattr(self, "base_url", "") or "").lower()
-        return "dashscope" in base or "aliyuncs" in base
+        if "dashscope" in base or "aliyuncs" in base:
+            return True
+        # Custom base_url that is NOT Anthropic or OpenRouter → preserve dots
+        if base and "anthropic.com" not in base and "openrouter.co" not in base:
+            return True
+        return False
 
     def _build_api_kwargs(self, api_messages: list) -> dict:
         """Build the keyword arguments dict for the active API mode."""
