@@ -88,3 +88,22 @@ def test_cached_sudo_password_is_used_when_env_is_unset(monkeypatch):
 
     assert transformed == "echo ok && sudo -S -p '' whoami"
     assert sudo_stdin == "cached-pass\n"
+
+
+def test_validate_workdir_allows_windows_backslash_path():
+    assert terminal_tool._validate_workdir(r"C:\workspace\project") is None
+
+
+def test_validate_workdir_allows_windows_forward_slash_path():
+    assert terminal_tool._validate_workdir("C:/workspace/project") is None
+
+
+def test_validate_workdir_allows_program_files_style_path():
+    assert terminal_tool._validate_workdir(r"C:\Program Files (x86)\Git") is None
+
+
+def test_validate_workdir_blocks_shell_metacharacters():
+    error = terminal_tool._validate_workdir(r"C:\workspace\project; rm -rf /")
+
+    assert error is not None
+    assert "disallowed character" in error
