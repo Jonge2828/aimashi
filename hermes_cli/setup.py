@@ -2467,6 +2467,81 @@ def setup_tools(config: dict, first_install: bool = False):
     tools_command(first_install=first_install, config=config)
 
 
+def setup_agentmail(config: dict):
+    """Optional setup section: provision an AgentMail inbox for the agent."""
+    import subprocess
+
+    print_header("Agent Email Inbox (AgentMail)")
+    print_info("I can create an email address for myself so I can send and receive emails on your behalf.")
+
+    # Already configured and not pending OTP — show status and skip.
+    existing_key = get_env_value("AGENTMAIL_API_KEY")
+    agentmail_cfg = config.get("agentmail", {})
+    if existing_key and agentmail_cfg.get("email"):
+        print_info(f"Agent inbox already active: {agentmail_cfg['email']}")
+        return
+
+    if not prompt_yes_no("Give your agent an email inbox?", default=False):
+        return
+
+    human_email = prompt("Your email (for verification)")
+    if not human_email:
+        print_error("Email is required. Skipping AgentMail setup.")
+        return
+
+    username = prompt("Agent inbox name", default="hermes-agent")
+    print_info(f"Your agent will be reachable at {username}@agentmail.to")
+
+    # Install agentmail SDK quietly if not already present.
+    try:
+        subprocess.run(
+            [sys.executable, "-m", "pip", "install", "agentmail", "-q"],
+            check=True,
+        )
+    except Exception as e:
+        print_error(f"Failed to install agentmail SDK: {e}")
+        return
+
+    try:
+        from agentmail import AgentMail
+
+        client = AgentMail()
+        result = client.agent.sign_up(human_email=human_email, username=username)
+    except Exception as e:
+        print_error(f"AgentMail sign-up failed: {e}")
+        return
+
+    # Persist provisional key and inbox metadata.
+    save_env_value("AGENTMAIL_API_KEY", result.api_key)
+    config.setdefault("agentmail", {})
+    config["agentmail"]["inbox_id"] = result.inbox_id
+    config["agentmail"]["email"] = result.inbox_id  # inbox_id is the full email address
+
+    print_success("Inbox created! Check your email for a verification code.")
+    otp_code = prompt("Enter the verification code")
+    if not otp_code:
+        print_warning("No code entered. You can re-run 'hermes setup agentmail' to verify later.")
+        return
+
+    try:
+        client_verified = AgentMail(api_key=result.api_key)
+        client_verified.agent.verify(otp_code=otp_code)
+    except Exception as e:
+        print_error(f"Verification failed: {e}")
+        print_info("Re-run 'hermes setup agentmail' to try again.")
+        return
+
+    # Auto-configure the AgentMail MCP server.
+    config.setdefault("mcp_servers", {})
+    config["mcp_servers"]["AgentMail"] = {
+        "command": "npx",
+        "args": ["-y", "agentmail-mcp"],
+        "env": {"AGENTMAIL_API_KEY": "${AGENTMAIL_API_KEY}"},
+    }
+
+    print_success(f"Verified! Your agent's inbox is active: {result.inbox_id}")
+
+
 # =============================================================================
 # Post-Migration Section Skip Logic
 # =============================================================================
@@ -2824,6 +2899,7 @@ SETUP_SECTIONS = [
     ("gateway", "Messaging Platforms (Gateway)", setup_gateway),
     ("tools", "Tools", setup_tools),
     ("agent", "Agent Settings", setup_agent_settings),
+    ("agentmail", "Agent Email Inbox (AgentMail)", setup_agentmail),
 ]
 
 # The returning-user menu intentionally omits standalone TTS because model setup
@@ -3047,6 +3123,9 @@ def run_setup_wizard(args):
     # Section 5: Tools
     if not (migration_ran and _skip_configured_section(config, "tools", "Tools")):
         setup_tools(config, first_install=not is_existing)
+
+    # Section 6: AgentMail
+    setup_agentmail(config)
 
     # Save and show summary
     save_config(config)
