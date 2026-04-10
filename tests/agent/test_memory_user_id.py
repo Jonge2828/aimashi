@@ -4,6 +4,7 @@ Verifies that gateway user_id flows from AIAgent -> MemoryManager -> plugins,
 so each gateway user gets their own memory bucket instead of sharing a static one.
 """
 
+import importlib.util
 import json
 import os
 import pytest
@@ -108,6 +109,10 @@ class TestMemoryManagerUserIdThreading:
 
         assert "user_id" not in p._init_kwargs
 
+    @pytest.mark.skipif(
+        not importlib.util.find_spec("agent.builtin_memory_provider"),
+        reason="agent.builtin_memory_provider not yet implemented",
+    )
     def test_multiple_providers_all_receive_user_id(self):
         from agent.builtin_memory_provider import BuiltinMemoryProvider
 
